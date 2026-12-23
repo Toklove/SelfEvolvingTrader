@@ -37,6 +37,14 @@ LIVE_CONFIRM_PHRASE = "ENABLE_LIVE_TRADING"
 
 _LOG = logging.getLogger(__name__)
 _CLIENT_PREFIX = "SET_"
+# 币安 U 本位合约已将条件单迁至 Algo Order API (/fapi/v1/algoOrder)，旧 /fapi/v1/order 会报 -4120
+_ALGO_ORDER_TYPES = frozenset({
+    "STOP_MARKET",
+    "TAKE_PROFIT_MARKET",
+    "STOP",
+    "TAKE_PROFIT",
+    "TRAILING_STOP_MARKET",
+})
 
 
 class ExecutionError(RuntimeError):
@@ -229,15 +237,51 @@ class BinanceFuturesClient:
             "margin_type": str(row.get("marginType") or ""),
         }
 
+    def get_open_algo_orders(self, symbol: str) -> list[dict]:
+        raw = self.request("GET", "/fapi/v1/openAlgoOrders", {"symbol": symbol.upper()})
+        rows = raw.get("orders") if isinstance(raw, dict) else raw
+        if not isinstance(rows, list):
+            return []
+        out = []
+        for o in rows:
+            if not isinstance(o, dict):
+                continue
+            item = dict(o)
+            item["isAlgo"] = True
+            item["orderId"] = o.get("algoId") if o.get("algoId") is not None else o.get("orderId")
+            item["clientOrderId"] = o.get("clientAlgoId") or o.get("clientOrderId") or ""
+            item["type"] = o.get("orderType") or o.get("type") or ""
+            item["stopPrice"] = o.get("triggerPrice") or o.get("stopPrice") or ""
+            item["origQty"] = o.get("quantity") or o.get("origQty") or ""
+            item["status"] = o.get("algoStatus") or o.get("status") or "WORKING"
+            out.append(item)
+        return out
+
     def get_open_orders(self, symbol: str) -> list[dict]:
-        rows = self.request("GET", "/fapi/v1/openOrders", {"symbol": symbol.upper()})
-        return rows if isinstance(rows, list) else []
+        sym = symbol.upper()
+        std_raw = self.request("GET", "/fapi/v1/openOrders", {"symbol": sym})
+        std = [dict(o, isAlgo=False) for o in std_raw if isinstance(o, dict)] if isinstance(std_raw, list) else []
+        try:
+            algo = self.get_open_algo_orders(sym)
+        except ExecutionError as exc:
+            _LOG.warning("查询币安条件挂单失败 (%s): %s", sym, exc)
+            algo = []
+        return std + algo
 
     def get_ticker_price(self, symbol: str) -> float:
         data = self.request("GET", "/fapi/v1/ticker/price", {"symbol": symbol.upper()}, signed=False)
         return float(data["price"])
 
     def place_order(self, params: dict) -> dict:
+        order_type = str(params.get("type") or "").upper()
+        if order_type in _ALGO_ORDER_TYPES:
+            algo_params = dict(params)
+            algo_params.setdefault("algoType", "CONDITIONAL")
+            if "stopPrice" in algo_params and "triggerPrice" not in algo_params:
+                algo_params["triggerPrice"] = algo_params.pop("stopPrice")
+            if "newClientOrderId" in algo_params and "clientAlgoId" not in algo_params:
+                algo_params["clientAlgoId"] = algo_params.pop("newClientOrderId")
+            return self.request("POST", "/fapi/v1/algoOrder", algo_params)
         return self.request("POST", "/fapi/v1/order", params)
 
     def cancel_order(self, symbol: str, *, order_id: int | None = None,
@@ -249,8 +293,25 @@ class BinanceFuturesClient:
             params["origClientOrderId"] = client_order_id
         return self.request("DELETE", "/fapi/v1/order", params)
 
+    def cancel_algo_order(self, *, algo_id: int | None = None,
+                          client_algo_id: str | None = None) -> dict:
+        params: dict = {}
+        if algo_id is not None:
+            params["algoId"] = int(algo_id)
+        elif client_algo_id:
+            params["clientAlgoId"] = client_algo_id
+        return self.request("DELETE", "/fapi/v1/algoOrder", params)
+
     def cancel_all_orders(self, symbol: str) -> dict:
-        return self.request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": symbol.upper()})
+        sym = symbol.upper()
+        res_std = self.request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
+        res_algo = None
+        try:
+            res_algo = self.request("DELETE", "/fapi/v1/algoOpenOrders", {"symbol": sym})
+        except ExecutionError as exc:
+            # 无条件挂单或测试环境返回空撤单提示时不阻断紧急平仓流程
+            _LOG.warning("全撤条件挂单提示 (%s): %s", sym, exc)
+        return {"standard": res_std, "algo": res_algo}
 
 
 class ExecutionBridge:
@@ -501,6 +562,7 @@ class ExecutionBridge:
                     {
                         "orderId": o.get("orderId"),
                         "clientOrderId": o.get("clientOrderId"),
+                        "isAlgo": bool(o.get("isAlgo")),
                         "side": o.get("side"),
                         "type": o.get("type"),
                         "price": o.get("price"),
@@ -542,10 +604,16 @@ class ExecutionBridge:
     def _cancel_managed(self, cli: BinanceFuturesClient, symbol: str, prefixes: tuple[str, ...]) -> int:
         cancelled = 0
         for o in cli.get_open_orders(symbol):
-            cid = str(o.get("clientOrderId") or "")
+            cid = str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
             if any(cid.startswith(p) for p in prefixes):
                 try:
-                    cli.cancel_order(symbol, order_id=o["orderId"])
+                    if o.get("isAlgo") or o.get("algoId") is not None:
+                        cli.cancel_algo_order(
+                            algo_id=o.get("algoId") if o.get("algoId") is not None else o.get("orderId"),
+                            client_algo_id=cid or None,
+                        )
+                    else:
+                        cli.cancel_order(symbol, order_id=o["orderId"])
                     cancelled += 1
                 except ExecutionError:
                     pass
@@ -788,9 +856,10 @@ class ExecutionBridge:
                         "newClientOrderId": self._tag("ENT"),
                     }
                 res = cli.place_order(params)
+                oid = res.get("algoId") if res.get("algoId") is not None else res.get("orderId")
                 self._audit(
                     "place_entry", sym, ok=True,
-                    detail=f"{current_order.kind} {side_u} qty={q_str} @ {px_str} (oid={res.get('orderId')})",
+                    detail=f"{current_order.kind} {side_u} qty={q_str} @ {px_str} (oid={oid})",
                 )
         except Exception as exc:
             _LOG.warning("币安执行同步失败 (%s %s): %s", mode, sym, exc)

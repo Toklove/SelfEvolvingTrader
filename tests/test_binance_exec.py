@@ -33,8 +33,10 @@ class _MockFuturesClient(BX.BinanceFuturesClient):
         self.calls: list[tuple[str, str, dict]] = []
         self.position_amt = 0.0
         self.open_orders: list[dict] = []
+        self.open_algo_orders: list[dict] = []
         self.last_price = last_price
         self._oid = 100
+        self._aid = 2000
 
     def sync_time(self) -> int:
         self._time_synced = True
@@ -66,7 +68,14 @@ class _MockFuturesClient(BX.BinanceFuturesClient):
             }]
         if path == "/fapi/v1/openOrders":
             return list(self.open_orders)
+        if path == "/fapi/v1/openAlgoOrders":
+            return list(self.open_algo_orders)
         if method.upper() == "POST" and path == "/fapi/v1/order":
+            if str(p.get("type") or "").upper() in BX._ALGO_ORDER_TYPES:
+                raise BX.ExecutionError(
+                    "币安接口错误 HTTP 400 (code=-4120): Order type not supported for this endpoint. "
+                    "Please use the Algo Order API endpoints instead."
+                )
             self._oid += 1
             rec = {"orderId": self._oid, "clientOrderId": p.get("newClientOrderId", ""), **p}
             if p.get("type") != "MARKET":
@@ -74,11 +83,40 @@ class _MockFuturesClient(BX.BinanceFuturesClient):
             else:
                 self.position_amt = 0.0
             return rec
+        if method.upper() == "POST" and path == "/fapi/v1/algoOrder":
+            assert p.get("algoType") == "CONDITIONAL"
+            assert "triggerPrice" in p and "stopPrice" not in p
+            assert "newClientOrderId" not in p
+            self._aid += 1
+            rec = {
+                "algoId": self._aid,
+                "clientAlgoId": p.get("clientAlgoId", ""),
+                "orderType": p.get("type", ""),
+                "algoType": p.get("algoType", "CONDITIONAL"),
+                "side": p.get("side", ""),
+                "symbol": p.get("symbol", ""),
+                "origQty": p.get("quantity", ""),
+                "triggerPrice": p.get("triggerPrice", ""),
+                "closePosition": p.get("closePosition") == "true",
+                "reduceOnly": p.get("reduceOnly") == "true",
+                "algoStatus": "WORKING",
+            }
+            self.open_algo_orders.append(rec)
+            return {"code": 200, "msg": "success", "algoId": self._aid, "clientAlgoId": rec["clientAlgoId"]}
         if method.upper() == "DELETE" and path == "/fapi/v1/order":
             self.open_orders = [o for o in self.open_orders if o["orderId"] != p.get("orderId")]
             return {"status": "CANCELED"}
+        if method.upper() == "DELETE" and path == "/fapi/v1/algoOrder":
+            self.open_algo_orders = [
+                o for o in self.open_algo_orders
+                if o["algoId"] != p.get("algoId") and o["clientAlgoId"] != p.get("clientAlgoId")
+            ]
+            return {"code": "200", "msg": "success"}
         if method.upper() == "DELETE" and path == "/fapi/v1/allOpenOrders":
             self.open_orders.clear()
+            return {"code": 200}
+        if method.upper() == "DELETE" and path == "/fapi/v1/algoOpenOrders":
+            self.open_algo_orders.clear()
             return {"code": 200}
         return {"ok": True}
 
@@ -141,7 +179,8 @@ def test_full_order_brackets_modify_daily_loss_and_kill_switch(tmp_path):
     mock_cli = _MockFuturesClient(last_price=1520.0)
     bridge._clients["testnet"] = mock_cli
 
-    # 1) 挂突破买单：entry=1531, sl=1498 -> risk=33 -> qty_by_risk=10/33=0.303, qty_by_notional=300/1531=0.195 -> 0.195
+    # 1) 挂突破买单（STOP_MARKET 必须自动走 /fapi/v1/algoOrder）
+    # entry=1531, sl=1498 -> risk=33 -> qty_by_risk=10/33=0.303, qty_by_notional=300/1531=0.195 -> 0.195
     order = Order("stop", "buy", 1531.0, 1498.0, 1583.0, 1608.0)
     bridge.sync_transition(
         source="binance", symbol="ETHUSDT",
@@ -149,14 +188,14 @@ def test_full_order_brackets_modify_daily_loss_and_kill_switch(tmp_path):
         previous_position=None, current_position=None,
         previous_done=False, current_done=False,
     )
-    entry_orders = [o for o in mock_cli.open_orders if o["newClientOrderId"].startswith("SET_ENT_")]
+    entry_orders = [o for o in mock_cli.open_algo_orders if o["clientAlgoId"].startswith("SET_ENT_")]
     assert len(entry_orders) == 1
-    assert entry_orders[0]["type"] == "STOP_MARKET"
-    assert entry_orders[0]["quantity"] == "0.195"
-    assert entry_orders[0]["stopPrice"] == "1531"
+    assert entry_orders[0]["orderType"] == "STOP_MARKET"
+    assert entry_orders[0]["origQty"] == "0.195"
+    assert entry_orders[0]["triggerPrice"] == "1531"
 
-    # 2) 成交开仓：自动挂 SL(closePosition=true) + TP1(半仓) + TP2(剩半仓)
-    mock_cli.open_orders.clear()
+    # 2) 成交开仓：自动挂 SL(closePosition=true) + TP1(半仓) + TP2(剩半仓) 均走 Algo Order API
+    mock_cli.open_algo_orders.clear()
     mock_cli.position_amt = 0.195
     pos = Position("buy", 1531.0, 1498.0, 1583.0, 1608.0, initial_risk=33.0)
     bridge.sync_transition(
@@ -165,11 +204,11 @@ def test_full_order_brackets_modify_daily_loss_and_kill_switch(tmp_path):
         previous_position=None, current_position=pos,
         previous_done=False, current_done=False,
     )
-    cids = [o["newClientOrderId"] for o in mock_cli.open_orders]
+    cids = [o["clientAlgoId"] for o in mock_cli.open_algo_orders]
     assert any(c.startswith("SET_SL_") for c in cids)
     assert any(c.startswith("SET_TP1_") for c in cids)
     assert any(c.startswith("SET_TP2_") for c in cids)
-    sl_oid = next(o["orderId"] for o in mock_cli.open_orders if o["newClientOrderId"].startswith("SET_SL_"))
+    sl_aid = next(o["algoId"] for o in mock_cli.open_algo_orders if o["clientAlgoId"].startswith("SET_SL_"))
 
     # 3) 延伸 TP2：只重挂 TP 单，已锁定的 SL 绝对不动
     pos2 = Position("buy", 1531.0, 1498.0, 1583.0, 1630.0, initial_risk=33.0)
@@ -179,9 +218,9 @@ def test_full_order_brackets_modify_daily_loss_and_kill_switch(tmp_path):
         previous_position=pos, current_position=pos2,
         previous_done=False, current_done=False,
     )
-    assert any(o["orderId"] == sl_oid for o in mock_cli.open_orders)
-    tp2_ord = next(o for o in mock_cli.open_orders if o["newClientOrderId"].startswith("SET_TP2_"))
-    assert tp2_ord["stopPrice"] == "1630"
+    assert any(o["algoId"] == sl_aid for o in mock_cli.open_algo_orders)
+    tp2_ord = next(o for o in mock_cli.open_algo_orders if o["clientAlgoId"].startswith("SET_TP2_"))
+    assert tp2_ord["triggerPrice"] == "1630"
 
     # 4) 超时平仓结算并触发当日亏损熔断（-2.0R * 10U = -20U <= -15U）
     bridge.sync_transition(
@@ -192,6 +231,7 @@ def test_full_order_brackets_modify_daily_loss_and_kill_switch(tmp_path):
         outcome="超时平仓", net_R=-2.0,
     )
     assert mock_cli.position_amt == 0.0
+    assert mock_cli.open_algo_orders == []
     assert bridge.get_config()["daily_loss_tripped"] is True
 
     # 触发日亏熔断后，新开仓请求必须被拦截
@@ -202,16 +242,18 @@ def test_full_order_brackets_modify_daily_loss_and_kill_switch(tmp_path):
         previous_position=None, current_position=None,
         previous_done=False, current_done=False,
     )
-    assert not any(p == "/fapi/v1/order" for _, p, _ in mock_cli.calls[before_calls:])
+    assert not any(p in ("/fapi/v1/order", "/fapi/v1/algoOrder") for _, p, _ in mock_cli.calls[before_calls:])
 
-    # 5) 紧急熔断 Kill Switch：立刻切回 paper、全撤并平仓
+    # 5) 紧急熔断 Kill Switch：立刻切回 paper、全撤普通单+条件单并市价平仓
     mock_cli.position_amt = 0.2
-    mock_cli.open_orders.append({"orderId": 999, "clientOrderId": "SET_SL_1"})
+    mock_cli.open_orders.append({"orderId": 999, "clientOrderId": "SET_ENT_1"})
+    mock_cli.open_algo_orders.append({"algoId": 888, "clientAlgoId": "SET_SL_1"})
     kill_res = bridge.emergency_close("ETHUSDT")
     assert kill_res["ok"] is True
     assert kill_res["mode"] == "paper"
     assert mock_cli.position_amt == 0.0
     assert mock_cli.open_orders == []
+    assert mock_cli.open_algo_orders == []
 
 
 def test_exec_http_endpoints(tmp_path, monkeypatch):
