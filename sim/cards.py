@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 import pandas as pd
 from . import config as C, data as D, llm
-from .card_features import features, similarity
+from .card_features import features, pa_features_from_df, similarity
 from .prompt import delta_cvd_series, fmt_signed_vol, fmt_vol
 
 _cards_lock = threading.RLock()
@@ -254,6 +254,7 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
         atr = float(df["atr"].iloc[j]) if "atr" in df.columns and pd.notna(df["atr"].iloc[j]) \
             else float(ep_dict.get("atr") or 0)
         zone, zone_txt = _zone_text(s, ep_dict, atr)
+        raw_win = win.tail(raw_n)
         cards.append({
             "card_id": f"{ep_dict['episode_id']}_b{j}",
             "cycle": step_cycle,
@@ -261,10 +262,11 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             "reaction": deepcopy(extra.get('reaction')),
             "credit_R": credit,
             "market_context": deepcopy(dec.get('market_context') or {}),
+            "pa_features": pa_features_from_df(raw_win, zone=zone, last_n=raw_n),
             "flow_effect": dec.get('flow_effect') or '',
             "counterfactual": deepcopy(extra.get('counterfactual')),
             # 最近 raw_n 根原始数据 + 更早那几十根的"关键结构"（大小周期都一样）
-            "bars": _bars_text(win.tail(raw_n)),
+            "bars": _bars_text(raw_win),
             "bars_struct": structure_text(win.iloc[:-raw_n], len(win)) if len(win) > raw_n else "",
             "h1_bars": _bars_text(h1.tail(raw_n)) if len(h1) else "",
             "h1_struct": structure_text(h1.iloc[:-raw_n], len(h1)) if len(h1) > raw_n else "",
@@ -658,7 +660,7 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
             continue
         pool.append(c)
     if query:
-        pool.sort(key=lambda c: similarity(query, features(c.get('market_context'))), reverse=True)
+        pool.sort(key=lambda c: similarity(query, features(c.get('market_context'), card=c)), reverse=True)
     pool.sort(key=lambda c: action_credit(c) is not None, reverse=True)
     wins, losses, _ = _split_win_loss(pool)
     return wins[:C.CARDS_PER_SIDE] + losses[:C.CARDS_PER_SIDE]

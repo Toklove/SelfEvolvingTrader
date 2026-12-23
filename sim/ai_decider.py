@@ -9,6 +9,7 @@ import inspect
 import math
 import pandas as pd
 from . import llm, prompt as P, config as C
+from .card_features import pa_features_from_df
 from .engine import ZonePlan, BarDecision, EpisodeState
 
 
@@ -25,6 +26,8 @@ class AIDecider:
         self.temp = temperature
         self.usage = {"prompt": 0, "completion": 0, "calls": 0}
         self.last_cycle = "震荡区间"   # 上一根模型报告的周期，用于选 seed/卡
+        self.last_zone: dict = {}      # 最近一次确认的支撑阻力，用于 PA 特征位置归一化
+        self._cards_cache: dict[str, str] = {}  # 单局按周期缓存经验卡文本，稳住 Prompt Cache 前缀
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
         self.extra_context = None       # 兼容原有文字回调
         self.market_provider = None
@@ -123,6 +126,7 @@ class AIDecider:
             upper = float(warmup["high"].tail(50).max())
             lower = float(warmup["low"].tail(50).min())
             self.last_cycle = "震荡区间"
+            self.last_zone = {"upper": upper, "lower": lower}
             self._end_turn()
             return ZonePlan("震荡区间", upper, lower, reason="模型两次未返回有效区间，使用近期高低点")
 
@@ -166,6 +170,7 @@ class AIDecider:
                                f"不足 {min_width:.2f} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过")
 
         self.last_cycle = cycle
+        self.last_zone = {"upper": upper, "lower": lower}
         self._end_turn()
         return ZonePlan(cycle=cycle, upper=upper, lower=lower,
                         reason=str(d.get("reason", "")), skip=skip)
@@ -177,10 +182,18 @@ class AIDecider:
         mode = 'manage' if state.position is not None else 'decide'
         cards_text = ""
         if self.card_provider is not None:
-            kwargs = {}
-            if self.market_context and 'market_context' in inspect.signature(self.card_provider).parameters:
-                kwargs['market_context'] = self.market_context
-            cards_text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+            if cycle in self._cards_cache:
+                cards_text = self._cards_cache[cycle]
+            else:
+                kwargs = {}
+                pa_feats = pa_features_from_df(ctx, zone=self.last_zone, last_n=C.CARD_RAW_BARS)
+                query_ctx = dict(self.market_context) if self.market_context else {}
+                if pa_feats:
+                    query_ctx["pa"] = pa_feats
+                if query_ctx and 'market_context' in inspect.signature(self.card_provider).parameters:
+                    kwargs['market_context'] = query_ctx
+                cards_text = self.card_provider(cycle, self.around_time, **kwargs) or ""
+                self._cards_cache[cycle] = cards_text
         state_text = P.state_to_text(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
         atr = 0.0
@@ -249,6 +262,9 @@ class AIDecider:
         if rep_cycle in C.CYCLES:
             self.last_cycle = rep_cycle
         norm_cycle = rep_cycle if rep_cycle in C.CYCLES else cycle
+        up_val, lo_val = _f(d.get("upper")), _f(d.get("lower"))
+        if up_val > 0 and lo_val > 0 and up_val != lo_val:
+            self.last_zone = {"upper": max(up_val, lo_val), "lower": min(up_val, lo_val)}
         return BarDecision(
             action=action,
             market_context=self.market_context,
@@ -259,8 +275,8 @@ class AIDecider:
             tp1=_f(d.get("tp1")),
             tp2=_f(d.get("tp2")),
             cycle=norm_cycle,
-            upper=_f(d.get("upper")),
-            lower=_f(d.get("lower")),
+            upper=up_val,
+            lower=lo_val,
             reason=str(d.get("reason", "")),
         )
 

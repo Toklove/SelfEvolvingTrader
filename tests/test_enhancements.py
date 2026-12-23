@@ -335,3 +335,134 @@ def test_prompt_prefix_cache_stability_across_bars(monkeypatch):
     assert "【硬性要求】" in u1.split(marker, 1)[1]
 
 
+def _trend_df(direction: int = 1, n: int = 20) -> pd.DataFrame:
+    """构造单边上涨(direction=+1)或单边下跌(direction=-1)的 20 根 K 线。"""
+    rows = []
+    px = 100.0
+    for i in range(n):
+        o = px
+        c = px + direction * 1.6
+        h = max(o, c) + 0.3
+        l = min(o, c) - 0.3
+        ema = c - direction * 2.5
+        vol = 100.0 + i * 5.0
+        buy = vol * (0.75 if direction > 0 else 0.25)
+        rows.append({
+            "time": 1_700_000_000 + i * 900,
+            "open": o, "high": h, "low": l, "close": c,
+            "ema20": ema, "tick_volume": vol, "taker_buy_volume": buy, "atr": 2.2,
+        })
+        px = c
+    return pd.DataFrame(rows)
+
+
+def test_pa_features_df_and_legacy_card_roundtrip():
+    from sim import card_features as CF
+
+    bull_df = _trend_df(+1)
+    zone = {"upper": 135.0, "lower": 100.0}
+    f_df = CF.pa_features_from_df(bull_df, zone=zone)
+    assert f_df["net_atr"] > 3.0
+    assert f_df["above_ema_ratio"] == 1.0
+    assert f_df["bar_body_ratio"] > 0.5
+    assert f_df["cvd_sign"] == "positive"
+    assert 0.8 <= f_df["zone_pos"] <= 1.1
+
+    # 旧卡无 pa_features 字段时，应能从 bars 文本 + zone 还原一致的特征
+    legacy_card = {
+        "bars": cards._bars_text(bull_df),
+        "zone": zone,
+        "market_context": {},
+    }
+    f_legacy = CF.pa_features_from_card(legacy_card)
+    for k in ("net_atr", "last3_net_atr", "range_pos", "bar_body_ratio",
+              "bar_range_atr", "dist_ema_atr", "ema_slope_atr", "above_ema_ratio",
+              "vol_ratio", "zone_pos", "cvd_sign"):
+        if isinstance(f_df[k], float):
+            assert abs(f_legacy[k] - f_df[k]) < 0.02, f"mismatch on {k}: {f_legacy[k]} vs {f_df[k]}"
+        else:
+            assert f_legacy[k] == f_df[k]
+
+
+def test_pick_cards_ranks_backtest_cards_by_pa_similarity(monkeypatch):
+    from sim import card_features as CF
+
+    monkeypatch.setattr(cards.C, "CARDS_PER_SIDE", 1)
+    now = 1_700_500_000
+    bull_df = _trend_df(+1)
+    bear_df = _trend_df(-1)
+
+    # 两张均为纯历史回测旧卡（market_context 为空、也未预存 pa_features，只有 bars 字符串）
+    bull_card = {
+        "card_id": "bull_win",
+        "cycle": "上涨通道",
+        "fmt": 4,
+        "market_context": {},
+        "bars": cards._bars_text(bull_df),
+        "counterfactual": {"delta_R": 1.2},
+        "result": {"R": 1.5, "outcome": "止盈"},
+        "meta": {"real_time_start": now - 500_000, "end_time": now - 400_000},
+    }
+    bear_card = {
+        "card_id": "bear_win",
+        "cycle": "上涨通道",
+        "fmt": 4,
+        "market_context": {},
+        "bars": cards._bars_text(bear_df),
+        "counterfactual": {"delta_R": 1.2},
+        "result": {"R": 1.5, "outcome": "止盈"},
+        "meta": {"real_time_start": now - 500_000, "end_time": now - 400_000},
+    }
+    # 故意把 bear_card 放在前面，验证多头查询能把 bull_card 排第一，空头查询能把 bear_card 排第一
+    monkeypatch.setattr(cards, "load_cards", lambda _: [bear_card, bull_card])
+
+    picked_bull = cards.pick_cards("上涨通道", now, {"pa": CF.pa_features_from_df(bull_df)})
+    assert [c["card_id"] for c in picked_bull] == ["bull_win"]
+
+    picked_bear = cards.pick_cards("上涨通道", now, {"pa": CF.pa_features_from_df(bear_df)})
+    assert [c["card_id"] for c in picked_bear] == ["bear_win"]
+
+
+def test_ai_decider_passes_pa_features_and_caches_cards_per_cycle(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from sim import ai_decider
+
+    calls = []
+
+    def provider(cycle, around_time, market_context=None):
+        calls.append((cycle, market_context))
+        return f"cards_for_{cycle}_{len(calls)}"
+
+    ai = ai_decider.AIDecider(card_provider=provider)
+    ai.last_zone = {"upper": 135.0, "lower": 100.0}
+    monkeypatch.setattr(ai_decider.P, "state_to_text", lambda s: "空仓")
+    monkeypatch.setattr(ai_decider.P, "build_decide_prompt", lambda *a, **kw: ("sys", a[3]))
+    ai._chat = Mock(return_value=('{"action":"hold","cycle":"震荡区间"}', {}))
+
+    df1 = _trend_df(+1)
+    df2 = _trend_df(-1)
+
+    # 第 1 根：应携带 PA 特征调用 card_provider（即便无微结构 market_context）
+    ai.decide(df1, SimpleNamespace(position=None))
+    assert len(calls) == 1
+    assert calls[0][0] == "震荡区间"
+    assert "pa" in (calls[0][1] or {})
+    assert calls[0][1]["pa"]["net_atr"] > 3.0
+    assert ai.last_trace["cards_text"] == "cards_for_震荡区间_1"
+
+    # 第 2 根同周期：应命中单局周期缓存，保持 cards_text 字节级不变（稳住 Prompt Cache）
+    ai.decide(df2, SimpleNamespace(position=None))
+    assert len(calls) == 1
+    assert ai.last_trace["cards_text"] == "cards_for_震荡区间_1"
+
+    # 切换周期后：重新按新行情 PA 特征选卡
+    ai.last_cycle = "下跌通道"
+    ai.decide(df2, SimpleNamespace(position=None))
+    assert len(calls) == 2
+    assert calls[1][0] == "下跌通道"
+    assert calls[1][1]["pa"]["net_atr"] < -3.0
+    assert ai.last_trace["cards_text"] == "cards_for_下跌通道_2"
+
+
+
