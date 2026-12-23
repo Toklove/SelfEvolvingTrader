@@ -142,7 +142,7 @@ class BinanceFuturesClient:
                 resp = self._client.request(method.upper(), f"{self.base_url}{path}",
                                             params=params, headers=headers)
             if resp.status_code == 200:
-                return resp.json()
+                return resp.json() if resp.content and resp.content.strip() else {}
             try:
                 err = resp.json()
                 code = err.get("code")
