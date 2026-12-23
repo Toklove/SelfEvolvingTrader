@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+/sim/local_dates.json
+
+# 运行产物
+data/
+episodes/*.json
+episodes.csv
+knowledge/cards/*.jsonl
+knowledge/cards/*.jsonl.tmp
+*.log
+
+# 保留目录占位
+!episodes/.gitkeep
+!knowledge/cards/.gitkeep
+
+# 回放器里临时复制的局数据（运行产物）
+viz/ep_*.json
+
+# 实时运行产物
+episodes_live/
+knowledge/cards_live/
+knowledge/cards/compressed_out/
+viz/index.json
+
+# 用户在设置页填的模型/通知/用量/实盘密钥存盘（含密钥或本机数据，绝不提交）
+web/.model_cfg.json
+web/.notify_cfg.json
+web/.token_usage.json
+web/.exec_cfg.json
+web/.exec_audit.jsonl
+
+# 实战页的设置存盘和挂单热力图存盘（本机运行数据，不提交）
+web/.live_settings.json
+web/.multi_settings.json
+web/.heat_m*_cache.jsonl
+web/.heat_cache.jsonl
+web/.heat_spot_cache.jsonl
+web/*.tmp
+
+# 本地启动脚本（含本机路径）；公开的通用启动器除外
+*.bat
+!start_trader.bat

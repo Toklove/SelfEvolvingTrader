@@ -1,0 +1,18 @@
+services:
+  trader:
+    build: .
+    container_name: self-evolving-trader
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8777:8777"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TRADER_HOST: "0.0.0.0"
+      TRADER_PORT: "8777"
+    volumes:
+      - ./data:/app/data
+      - ./knowledge/cards:/app/knowledge/cards
+      - ./episodes:/app/episodes
+      - ./episodes_live:/app/episodes_live
