@@ -58,14 +58,18 @@
                             c: Math.random() < .5 ? "94,234,212" : "129,140,248" });
   }
 
-  let last = performance.now(), running = true;
+  let last = performance.now(), running = true, rafId = 0;
+  const FRAME_MS = 1000 / 24;   // 24fps 足够流畅，降低长期挂机 GPU/CPU 占用
   function frame(now) {
-    if (!running) return;
-    const dt = Math.min(48, now - last); last = now;
-    mouse.x += (mouse.tx - mouse.x) * .05; mouse.y += (mouse.ty - mouse.y) * .05;
+    rafId = 0;
+    if (!running || document.hidden) return;
+    rafId = requestAnimationFrame(frame);
+    const rawDt = now - last;
+    if (rawDt < FRAME_MS) return;
+    const dt = Math.min(64, rawDt); last = now;
+    mouse.x += (mouse.tx - mouse.x) * .08; mouse.y += (mouse.ty - mouse.y) * .08;
     const px = mouse.x - .5, py = mouse.y - .5;
     drawGlyphs(dt, px, py); drawNeural(dt, now, px, py);
-    requestAnimationFrame(frame);
   }
 
   function drawGlyphs(dt, px, py) {
@@ -78,7 +82,6 @@
       g.save(); g.translate(o.x + px * 30 * k, o.y + py * 30 * k); g.rotate(o.rot);
       g.font = `${o.size}px "JetBrains Mono", monospace`;
       g.fillStyle = `rgba(120,190,235,${Math.max(.015, o.a + Math.sin(o.p) * .02)})`;
-      g.shadowColor = "rgba(94,234,212,.45)"; g.shadowBlur = 10;
       g.fillText(o.ch, 0, 0); g.restore();
     }
   }
@@ -104,11 +107,11 @@
       const x = o.x + px * 18 * o.depth, y = o.y + py * 18 * o.depth;
       const br = reduce ? .7 : .55 + .45 * (.5 + .5 * Math.sin(now * .001 * o.ps + o.ph));
       const r = o.r * (.8 + br * .5);
-      const grd = n.createRadialGradient(x, y, 0, x, y, r * 5);
-      grd.addColorStop(0, `rgba(140,245,225,${.45 * br})`); grd.addColorStop(.4, `rgba(94,234,212,${.14 * br})`);
-      grd.addColorStop(1, "rgba(94,234,212,0)");
-      n.fillStyle = grd; n.beginPath(); n.arc(x, y, r * 5, 0, 6.283); n.fill();
-      n.fillStyle = `rgba(200,255,245,${.7 * br})`; n.beginPath(); n.arc(x, y, r, 0, 6.283); n.fill();
+      // 用双层半透明圆替代每帧上百次 createRadialGradient，大幅降低 GC 与显存压力
+      n.fillStyle = `rgba(94,234,212,${(.11 * br).toFixed(3)})`;
+      n.beginPath(); n.arc(x, y, r * 4.2, 0, 6.283); n.fill();
+      n.fillStyle = `rgba(200,255,245,${(.72 * br).toFixed(3)})`;
+      n.beginPath(); n.arc(x, y, r, 0, 6.283); n.fill();
     }
     spawn();
     for (let i = pulses.length - 1; i >= 0; i--) {
@@ -116,19 +119,25 @@
       if (p.t >= 1) { pulses.splice(i, 1); continue; }
       const x = p.ax + (p.bx - p.ax) * p.t + px * 18, y = p.ay + (p.by - p.ay) * p.t + py * 18;
       const f = Math.sin(p.t * Math.PI);
-      const grd = n.createRadialGradient(x, y, 0, x, y, 7);
-      grd.addColorStop(0, `rgba(${p.c},${.9 * f})`); grd.addColorStop(1, `rgba(${p.c},0)`);
-      n.fillStyle = grd; n.beginPath(); n.arc(x, y, 7, 0, 6.283); n.fill();
+      n.fillStyle = `rgba(${p.c},${(.22 * f).toFixed(3)})`;
+      n.beginPath(); n.arc(x, y, 6.5, 0, 6.283); n.fill();
+      n.fillStyle = `rgba(${p.c},${(.88 * f).toFixed(3)})`;
+      n.beginPath(); n.arc(x, y, 2.4, 0, 6.283); n.fill();
     }
   }
 
-  addEventListener("pointermove", e => { mouse.tx = e.clientX / W; mouse.ty = e.clientY / H; }, { passive: true });
+  addEventListener("pointermove", e => { if (W > 0 && H > 0) { mouse.tx = e.clientX / W; mouse.ty = e.clientY / H; } }, { passive: true });
   addEventListener("resize", () => { clearTimeout(window.__bgR); window.__bgR = setTimeout(resize, 150); });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) running = false;
-    else if (!running) { running = true; last = performance.now(); requestAnimationFrame(frame); }
+    if (document.hidden) {
+      running = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    } else if (!running && !reduce) {
+      running = true; last = performance.now();
+      if (!rafId) rafId = requestAnimationFrame(frame);
+    }
   });
   resize();
   if (reduce) { drawGlyphs(16, 0, 0); drawNeural(16, performance.now(), 0, 0); }
-  else requestAnimationFrame(frame);
+  else rafId = requestAnimationFrame(frame);
 })();

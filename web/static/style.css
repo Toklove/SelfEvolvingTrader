@@ -62,20 +62,21 @@ button { font: inherit; color: inherit; }
 .bg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 #glyphCanvas { z-index: 1; } #neuralCanvas { z-index: 2; }
 .bg-aurora {
-  position: absolute; inset: -20%; z-index: 0;
+  position: absolute; inset: -16%; z-index: 0;
   background:
-    radial-gradient(closest-side, rgba(56,189,248,.18), transparent),
-    radial-gradient(closest-side, rgba(129,140,248,.16), transparent),
-    radial-gradient(closest-side, rgba(94,234,212,.16), transparent);
-  background-size: 55% 55%, 50% 50%, 60% 60%;
-  background-position: 12% 8%, 88% 20%, 50% 100%;
-  background-repeat: no-repeat; filter: blur(40px); opacity: .7;
+    radial-gradient(closest-side, rgba(56,189,248,.16), transparent 72%),
+    radial-gradient(closest-side, rgba(129,140,248,.14), transparent 72%),
+    radial-gradient(closest-side, rgba(94,234,212,.14), transparent 72%);
+  background-size: 58% 58%, 54% 54%, 62% 62%;
+  background-position: 14% 10%, 86% 22%, 50% 96%;
+  background-repeat: no-repeat; opacity: .78;
+  will-change: transform;
   animation: aurora 26s ease-in-out infinite alternate;
 }
 @keyframes aurora {
-  0% { background-position: 12% 8%, 88% 20%, 50% 100%; }
-  50% { background-position: 24% 22%, 70% 8%, 40% 86%; }
-  100% { background-position: 6% 16%, 96% 30%, 60% 94%; }
+  0% { transform: translate3d(-2%, -1%, 0) scale(1); }
+  50% { transform: translate3d(2%, 2%, 0) scale(1.04); }
+  100% { transform: translate3d(-1%, 1%, 0) scale(0.98); }
 }
 .bg-grid {
   position: absolute; inset: 0; z-index: 3;
@@ -86,11 +87,9 @@ button { font: inherit; color: inherit; }
   -webkit-mask-image: radial-gradient(ellipse 90% 75% at 50% 0%, black, transparent 85%);
 }
 .bg-scan {
-  position: absolute; inset: 0; z-index: 4; opacity: .35; mix-blend-mode: overlay;
+  position: absolute; inset: 0; z-index: 4; opacity: .28; mix-blend-mode: overlay;
   background: repeating-linear-gradient(to bottom, rgba(255,255,255,.015) 0, rgba(255,255,255,.015) 1px, transparent 1px, transparent 4px);
-  animation: scan 8s linear infinite;
 }
-@keyframes scan { to { background-position: 0 400px; } }
 .bg-vignette { position: absolute; inset: 0; z-index: 5; background: radial-gradient(ellipse 100% 100% at 50% 40%, transparent 55%, rgba(3,4,10,.72) 100%); }
 @media (prefers-reduced-motion: reduce) { .bg-aurora, .bg-scan { animation: none; } }
 

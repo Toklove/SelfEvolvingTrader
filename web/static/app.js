@@ -186,21 +186,36 @@
         firstLoad = false;
       }
     }
-    if (d.forming) {
-      m15c.update(d.forming); barTimes.add(d.forming.time);
-      lastForming = d.forming;
-      if (subMode === "vol") {
-        h1v.update(volBar(d.forming));   // 正在走的这根也显示成交量
-        if (hasCvdData && d.forming.delta != null && isFinite(d.forming.delta)) {
-          h1cvd.update({ time: d.forming.time, value: lastClosedCvd + Number(d.forming.delta) });
+    if (d.forming && d.forming.time >= lastM15T) {
+      try {
+        m15c.update(d.forming); barTimes.add(d.forming.time);
+        lastForming = d.forming;
+        if (subMode === "vol") {
+          h1v.update(volBar(d.forming));   // 正在走的这根也显示成交量
+          if (hasCvdData && d.forming.delta != null && isFinite(d.forming.delta)) {
+            h1cvd.update({ time: d.forming.time, value: lastClosedCvd + Number(d.forming.delta) });
+          }
         }
-      }
+      } catch { /* 等待下一次全量 setData 同步 */ }
     }
     lastBarT = Math.max(lastM15T, d.forming ? d.forming.time : 0);
     if (d.forming_h1) {
       lastFormingH1 = d.forming_h1;
-      if (subMode === "htf") h1c.update(d.forming_h1);
+      const lastH1T = lastH1Bars.length ? lastH1Bars[lastH1Bars.length - 1].time : 0;
+      if (subMode === "htf" && d.forming_h1.time >= lastH1T) {
+        try { h1c.update(d.forming_h1); } catch { /* ignore */ }
+      }
     }
+  }
+
+  function releaseHeat() {
+    if (HEAT && HEAT.cv) {
+      HEAT.cv.width = 0;
+      HEAT.cv.height = 0;
+      HEAT.cv = null;
+    }
+    HEAT = null;
+    heatSig = "";
   }
 
   function startMarket(key) {
@@ -213,7 +228,8 @@
     setPriceLines({});
     setEvents({});
     curPlan = null;
-    HEAT = null;
+    ovSig = "";
+    releaseHeat();
     tlSig = "";
   }
 
@@ -268,64 +284,85 @@
 
   /* ---------- 覆盖层：区间带 + 事件竖线 ---------- */
   const ov = $("m15Overlay"), octx = ov.getContext("2d");
-  let curPlan = null;
+  let curPlan = null, ovSig = "", ovRaf = 0;
   function drawOverlay() {
-    const box = ov.getBoundingClientRect(), dpr = devicePixelRatio || 1;
-    if (ov.width !== Math.round(box.width * dpr) || ov.height !== Math.round(box.height * dpr)) {
-      ov.width = Math.round(box.width * dpr); ov.height = Math.round(box.height * dpr);
-    }
-    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    octx.clearRect(0, 0, box.width, box.height);
-    const paneW = box.width - m15.priceScale("right").width();
-    const paneH = box.height - m15.timeScale().height();
-    octx.save(); octx.beginPath(); octx.rect(0, 0, paneW, paneH); octx.clip();
-    octx.font = "600 10.5px JetBrains Mono, monospace";
+    ovRaf = 0;
+    if (document.hidden) return;
+    ovRaf = requestAnimationFrame(drawOverlay);
+    try {
+      const box = ov.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) return;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      const W = Math.round(box.width * dpr), H = Math.round(box.height * dpr);
+      const ts = m15.timeScale();
+      const paneW = box.width - m15.priceScale("right").width();
+      const paneH = box.height - ts.height();
+      if (paneW <= 0 || paneH <= 0) return;
 
-    if (curPlan) {
-      const band = (b, color, label, price) => {
-        if (!b) return;
-        const y1 = m15c.priceToCoordinate(b[1]), y2 = m15c.priceToCoordinate(b[0]);
-        if (y1 === null || y2 === null) return;
-        const g = octx.createLinearGradient(0, 0, paneW, 0);
-        g.addColorStop(0, color + "08"); g.addColorStop(.6, color + "1c"); g.addColorStop(1, color + "30");
-        octx.fillStyle = g; octx.fillRect(0, Math.min(y1, y2), paneW, Math.abs(y2 - y1));
-        const yc = m15c.priceToCoordinate(price);
-        if (yc !== null) {
-          octx.strokeStyle = color; octx.globalAlpha = .85; octx.setLineDash([6, 4]); octx.lineWidth = 1.2;
-          octx.beginPath(); octx.moveTo(0, yc); octx.lineTo(paneW, yc); octx.stroke(); octx.setLineDash([]);
-          octx.globalAlpha = 1;
-          const txt = `${label} ${price.toFixed(2)}`;
-          const tw = octx.measureText(txt).width;
-          octx.fillStyle = "rgba(5,9,16,0.85)";
-          octx.fillRect(6, yc - 17, tw + 12, 15);
-          octx.strokeStyle = color; octx.globalAlpha = .6; octx.lineWidth = 1;
-          octx.strokeRect(6.5, yc - 16.5, tw + 11, 14);
-          octx.globalAlpha = 1; octx.fillStyle = color;
-          octx.fillText(txt, 12, yc - 6);
-        }
-      };
-      band(curPlan.upper_band, C.res, "阻力", curPlan.upper);
-      band(curPlan.lower_band, C.sup, "支撑", curPlan.lower);
-    }
+      // 脏检查：图表视口、区间与事件都未变化时跳过整帧重绘，避免 60fps 空转消耗 GPU
+      const f = v => (v == null || !isFinite(v)) ? "n" : v.toFixed(1);
+      const refY1 = curPlan ? m15c.priceToCoordinate(curPlan.upper) : null;
+      const refY2 = curPlan ? m15c.priceToCoordinate(curPlan.lower) : null;
+      const refX = lastBarT ? ts.timeToCoordinate(lastBarT) : null;
+      const lr = ts.getVisibleLogicalRange();
+      const sig = [W, H, f(paneW), f(paneH), f(refY1), f(refY2), f(refX),
+                   lr ? f(lr.from) : "n", lr ? f(lr.to) : "n",
+                   curPlan ? `${curPlan.upper}:${curPlan.lower}` : "", mkSig, chartEvents.length].join("|");
+      if (sig === ovSig) return;
+      ovSig = sig;
 
-    for (const e of chartEvents) {
-      const x = m15.timeScale().timeToCoordinate(e.t);
-      if (x === null) continue;
-      const color = e.type === "order" ? C.order : e.type === "cancel" ? C.cancel : e.type === "fill" ? C.fill : e.type === "tp1" ? C.tp1 : C.exit;
-      octx.strokeStyle = color; octx.globalAlpha = .55; octx.setLineDash([3, 4]); octx.lineWidth = 1;
-      octx.beginPath(); octx.moveTo(x, 0); octx.lineTo(x, paneH); octx.stroke(); octx.setLineDash([]);
-      octx.globalAlpha = 1;
-    }
-    octx.restore();
-    requestAnimationFrame(drawOverlay);
+      if (ov.width !== W || ov.height !== H) { ov.width = W; ov.height = H; }
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.clearRect(0, 0, box.width, box.height);
+      octx.save(); octx.beginPath(); octx.rect(0, 0, paneW, paneH); octx.clip();
+      octx.font = "600 10.5px JetBrains Mono, monospace";
+
+      if (curPlan) {
+        const band = (b, color, label, price) => {
+          if (!b) return;
+          const y1 = m15c.priceToCoordinate(b[1]), y2 = m15c.priceToCoordinate(b[0]);
+          if (y1 === null || y2 === null) return;
+          const g = octx.createLinearGradient(0, 0, paneW, 0);
+          g.addColorStop(0, color + "08"); g.addColorStop(.6, color + "1c"); g.addColorStop(1, color + "30");
+          octx.fillStyle = g; octx.fillRect(0, Math.min(y1, y2), paneW, Math.abs(y2 - y1));
+          const yc = m15c.priceToCoordinate(price);
+          if (yc !== null) {
+            octx.strokeStyle = color; octx.globalAlpha = .85; octx.setLineDash([6, 4]); octx.lineWidth = 1.2;
+            octx.beginPath(); octx.moveTo(0, yc); octx.lineTo(paneW, yc); octx.stroke(); octx.setLineDash([]);
+            octx.globalAlpha = 1;
+            const txt = `${label} ${price.toFixed(2)}`;
+            const tw = octx.measureText(txt).width;
+            octx.fillStyle = "rgba(5,9,16,0.85)";
+            octx.fillRect(6, yc - 17, tw + 12, 15);
+            octx.strokeStyle = color; octx.globalAlpha = .6; octx.lineWidth = 1;
+            octx.strokeRect(6.5, yc - 16.5, tw + 11, 14);
+            octx.globalAlpha = 1; octx.fillStyle = color;
+            octx.fillText(txt, 12, yc - 6);
+          }
+        };
+        band(curPlan.upper_band, C.res, "阻力", curPlan.upper);
+        band(curPlan.lower_band, C.sup, "支撑", curPlan.lower);
+      }
+
+      for (const e of chartEvents) {
+        const x = ts.timeToCoordinate(e.t);
+        if (x === null) continue;
+        const color = e.type === "order" ? C.order : e.type === "cancel" ? C.cancel : e.type === "fill" ? C.fill : e.type === "tp1" ? C.tp1 : C.exit;
+        octx.strokeStyle = color; octx.globalAlpha = .55; octx.setLineDash([3, 4]); octx.lineWidth = 1;
+        octx.beginPath(); octx.moveTo(x, 0); octx.lineTo(x, paneH); octx.stroke(); octx.setLineDash([]);
+        octx.globalAlpha = 1;
+      }
+      octx.restore();
+    } catch { /* ignore transient resize/chart errors */ }
   }
-  requestAnimationFrame(drawOverlay);
+  ovRaf = requestAnimationFrame(drawOverlay);
 
   /* ---------- 挂单热力图 + 成交量分布（画在 K 线下面，K 线透明所以能透出来） ---------- */
   const hv = $("m15Heat"), hctx = hv.getContext("2d");
   let showHeat = localStorage.getItem("showHeat") !== "0";
   let showVP = localStorage.getItem("showVP") !== "0";
-  let HEAT = null, heatSig = "";
+  let HEAT = null, heatSig = "", heatRaf = 0;
+  const MAX_HEAT_COLS = 1200;
   const lerp = (a, b, t) => Math.round(a + (b - a) * t);
 
   function applyHeatToggle(binance = true) {
@@ -343,7 +380,7 @@
     return a[Math.min(a.length - 1, Math.floor(a.length * 0.95))] || 1;
   }
 
-  // 把所有列画成一张小图（一格一个像素），画到屏幕上时再拉伸，缩放拖动才不卡
+  // 复用同一张离屏 canvas（避免每 3 秒新建 GPU 纹理导致长时间挂机显存溢出黑屏/白屏）
   function buildHeatImg() {
     let t0 = Infinity, t1 = -Infinity, i0 = Infinity, i1 = -Infinity;
     for (const [t, cells] of HEAT.cols) {
@@ -353,13 +390,18 @@
     }
     if (t0 === Infinity) return null;
     const nC = Math.round((t1 - t0) / HEAT.colSec) + 1, nR = i1 - i0 + 1;
-    if (nC > 4000 || nR > 1500) return null;
-    const cv = document.createElement("canvas"); cv.width = nC; cv.height = nR;
+    if (nC <= 0 || nR <= 0 || nC > 2400 || nR > 1200) return null;
+    if (!HEAT.cv) HEAT.cv = document.createElement("canvas");
+    const cv = HEAT.cv;
+    if (cv.width !== nC || cv.height !== nR) { cv.width = nC; cv.height = nR; }
     const g = cv.getContext("2d"), img = g.createImageData(nC, nR), px = img.data;
     for (const [t, cells] of HEAT.cols) {
       const cx = Math.round((t - t0) / HEAT.colSec);
+      if (cx < 0 || cx >= nC) continue;
       for (const [i, v] of cells) {
-        const o = ((i1 - i) * nC + cx) * 4;
+        const ry = i1 - i;
+        if (ry < 0 || ry >= nR) continue;
+        const o = (ry * nC + cx) * 4;
         const k = Math.pow(Math.min(1, Math.abs(v) / HEAT.scale), 0.6);
         if (v > 0) { px[o] = lerp(14, 120, k); px[o + 1] = lerp(116, 255, k); px[o + 2] = lerp(144, 230, k); }
         else { px[o] = lerp(140, 255, k); px[o + 1] = lerp(30, 130, k); px[o + 2] = lerp(70, 150, k); }
@@ -371,91 +413,107 @@
   }
 
   async function loadHeat() {
-    if (!S || mutating || S.booting || !isBinanceSource(S.source)) return;
+    if (document.hidden || !S || mutating || S.booting || !isBinanceSource(S.source)) return;
     try {
       const since = HEAT && HEAT.last ? HEAT.last - 2 * HEAT.colSec : 0;
       const current = view, d = await readView(`/api/heat?since=${since}`);
       if (!d || current !== view) return;
-      if (d.booting || d.available === false || (S && !isBinanceSource(S.source))) { HEAT = null; return; }
+      if (d.booting || d.available === false || (S && !isBinanceSource(S.source))) { releaseHeat(); return; }
       if (!HEAT || d.key !== HEAT.key) {         // 第一次、换品种、换周期、服务重启：从头来
-        HEAT = { key: d.key, cols: new Map(), last: 0, ver: 0, img: null, ref: d.price || 0 };
+        releaseHeat();
+        HEAT = { key: d.key, cols: new Map(), last: 0, ver: 0, img: null, cv: null, ref: d.price || 0 };
         if (since !== 0) return loadHeat();   // 刚才只要了增量，现在要全量
       }
       HEAT.colSec = d.col_sec; HEAT.step = d.step; HEAT.bin = d.bin;
-      for (const c of d.cols) { HEAT.cols.set(c.t, c.c); if (c.t > HEAT.last) HEAT.last = c.t; }
+      const hasNewCols = Array.isArray(d.cols) && d.cols.length > 0;
+      for (const c of (d.cols || [])) { HEAT.cols.set(c.t, c.c); if (c.t > HEAT.last) HEAT.last = c.t; }
+      // 限制缓存列数上限，防止长时间运行内存无限膨胀
+      if (HEAT.cols.size > MAX_HEAT_COLS) {
+        const keys = [...HEAT.cols.keys()].sort((a, b) => a - b);
+        for (let i = 0; i < keys.length - MAX_HEAT_COLS; i++) HEAT.cols.delete(keys[i]);
+      }
       HEAT.vp = d.vp; HEAT.depth = d.depth;
       if (!HEAT.ref && d.price) HEAT.ref = d.price;
-      HEAT.scale = calcScale(HEAT.cols);
-      HEAT.img = buildHeatImg();
+      if (hasNewCols || !HEAT.img) {
+        HEAT.scale = calcScale(HEAT.cols);
+        HEAT.img = buildHeatImg();
+      }
       HEAT.ver++;
     } catch { /* 下次再试 */ }
   }
 
   function drawHeat() {
-    requestAnimationFrame(drawHeat);
-    const box = hv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
-    const W = Math.round(box.width * dpr), H = Math.round(box.height * dpr);
-    const ts = m15.timeScale();
-    const on = HEAT && lastBarT && (showHeat || showVP);
-    let xc = null, spacing = 8, yA = null, yB = null;
-    if (on) {
-      xc = ts.timeToCoordinate(lastBarT);
-      const x0 = ts.logicalToCoordinate(0), x1 = ts.logicalToCoordinate(1);
-      if (x0 !== null && x1 !== null) spacing = x1 - x0;
-      yA = m15c.priceToCoordinate(HEAT.ref); yB = m15c.priceToCoordinate(HEAT.ref + 50 * (HEAT.bin || 1));
-    }
-    const f = v => v === null ? "n" : v.toFixed(1);
-    const sig = [W, H, on ? HEAT.ver : -1, f(xc), spacing.toFixed(2), f(yA), f(yB), showHeat, showVP].join("|");
-    if (sig === heatSig) return;               // 什么都没变就不重画
-    heatSig = sig;
-    if (hv.width !== W || hv.height !== H) { hv.width = W; hv.height = H; }
-    hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    hctx.clearRect(0, 0, box.width, box.height);
-    if (!on || xc === null) return;
-    const paneW = box.width - m15.priceScale("right").width();
-    const paneH = box.height - ts.height();
-    hctx.save(); hctx.beginPath(); hctx.rect(0, 0, paneW, paneH); hctx.clip();
-    const X = t => xc + (((t - lastBarT) / HEAT.step) - 0.5) * spacing;
-    const bin = HEAT.bin;
+    heatRaf = 0;
+    if (document.hidden) return;
+    heatRaf = requestAnimationFrame(drawHeat);
+    try {
+      const box = hv.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) return;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      const W = Math.round(box.width * dpr), H = Math.round(box.height * dpr);
+      const ts = m15.timeScale();
+      const on = HEAT && lastBarT && (showHeat || showVP);
+      let xc = null, spacing = 8, yA = null, yB = null;
+      if (on) {
+        xc = ts.timeToCoordinate(lastBarT);
+        const x0 = ts.logicalToCoordinate(0), x1 = ts.logicalToCoordinate(1);
+        if (x0 !== null && x1 !== null) spacing = x1 - x0;
+        yA = m15c.priceToCoordinate(HEAT.ref); yB = m15c.priceToCoordinate(HEAT.ref + 50 * (HEAT.bin || 1));
+      }
+      const f = v => (v == null || !isFinite(v)) ? "n" : v.toFixed(1);
+      const sig = [W, H, on ? HEAT.ver : -1, f(xc), spacing.toFixed(2), f(yA), f(yB), showHeat, showVP].join("|");
+      if (sig === heatSig) return;               // 什么都没变就不重画
+      heatSig = sig;
+      if (hv.width !== W || hv.height !== H) { hv.width = W; hv.height = H; }
+      hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      hctx.clearRect(0, 0, box.width, box.height);
+      if (!on || xc === null) return;
+      const paneW = box.width - m15.priceScale("right").width();
+      const paneH = box.height - ts.height();
+      if (paneW <= 0 || paneH <= 0) return;
+      hctx.save(); hctx.beginPath(); hctx.rect(0, 0, paneW, paneH); hctx.clip();
+      const X = t => xc + (((t - lastBarT) / HEAT.step) - 0.5) * spacing;
+      const bin = HEAT.bin;
 
-    if (showHeat && HEAT.img) {
-      const im = HEAT.img;
-      const xL = X(im.t0), xR = X(im.t0 + im.nC * HEAT.colSec);
-      const yT = m15c.priceToCoordinate((im.i1 + 1) * bin), yBt = m15c.priceToCoordinate(im.i0 * bin);
-      if (yT !== null && yBt !== null && xR > xL && yBt > yT) {
-        hctx.imageSmoothingEnabled = true;
-        hctx.drawImage(im.cv, xL, yT, xR - xL, yBt - yT);
+      if (showHeat && HEAT.img) {
+        const im = HEAT.img;
+        const xL = X(im.t0), xR = X(im.t0 + im.nC * HEAT.colSec);
+        const yT = m15c.priceToCoordinate((im.i1 + 1) * bin), yBt = m15c.priceToCoordinate(im.i0 * bin);
+        if (yT !== null && yBt !== null && xR > xL && yBt > yT) {
+          hctx.imageSmoothingEnabled = true;
+          hctx.drawImage(im.cv, xL, yT, xR - xL, yBt - yT);
+        }
       }
-    }
 
-    if (showVP && HEAT.vp && HEAT.vp.rows.length) {
-      const vp = HEAT.vp, vb = vp.bin;
-      let vmax = 0; for (const r of vp.rows) if (r[1] > vmax) vmax = r[1];
-      const maxW = Math.min(190, paneW * 0.17);
-      for (const [i, v] of vp.rows) {
-        const yT = m15c.priceToCoordinate((i + 1) * vb), yBt = m15c.priceToCoordinate(i * vb);
-        if (yT === null || yBt === null) continue;
-        const mid = (i + 0.5) * vb, w = maxW * v / vmax;
-        hctx.fillStyle = (mid >= vp.val && mid <= vp.vah) ? "rgba(167,139,250,0.46)" : "rgba(167,139,250,0.20)";
-        hctx.fillRect(paneW - w, yT + 0.5, w, Math.max(1, yBt - yT - 1));
+      if (showVP && HEAT.vp && HEAT.vp.rows.length) {
+        const vp = HEAT.vp, vb = vp.bin;
+        let vmax = 0; for (const r of vp.rows) if (r[1] > vmax) vmax = r[1];
+        const maxW = Math.min(190, paneW * 0.17);
+        for (const [i, v] of vp.rows) {
+          const yT = m15c.priceToCoordinate((i + 1) * vb), yBt = m15c.priceToCoordinate(i * vb);
+          if (yT === null || yBt === null) continue;
+          const mid = (i + 0.5) * vb, w = maxW * v / (vmax || 1);
+          hctx.fillStyle = (mid >= vp.val && mid <= vp.vah) ? "rgba(167,139,250,0.46)" : "rgba(167,139,250,0.20)";
+          hctx.fillRect(paneW - w, yT + 0.5, w, Math.max(1, yBt - yT - 1));
+        }
+        const yp = m15c.priceToCoordinate(vp.poc);
+        if (yp !== null) {
+          hctx.strokeStyle = "rgba(251,191,36,0.75)"; hctx.lineWidth = 1; hctx.setLineDash([5, 4]);
+          hctx.beginPath(); hctx.moveTo(0, yp); hctx.lineTo(paneW, yp); hctx.stroke(); hctx.setLineDash([]);
+          hctx.font = "600 10.5px JetBrains Mono, monospace";
+          const txt = `POC ${vp.poc.toFixed(2)}`, tw = hctx.measureText(txt).width;
+          hctx.fillStyle = "rgba(5,9,16,0.85)"; hctx.fillRect(paneW - tw - 14, yp - 8, tw + 10, 15);
+          hctx.fillStyle = "#fbbf24"; hctx.fillText(txt, paneW - tw - 9, yp + 3);
+        }
       }
-      const yp = m15c.priceToCoordinate(vp.poc);
-      if (yp !== null) {
-        hctx.strokeStyle = "rgba(251,191,36,0.75)"; hctx.lineWidth = 1; hctx.setLineDash([5, 4]);
-        hctx.beginPath(); hctx.moveTo(0, yp); hctx.lineTo(paneW, yp); hctx.stroke(); hctx.setLineDash([]);
-        hctx.font = "600 10.5px JetBrains Mono, monospace";
-        const txt = `POC ${vp.poc.toFixed(2)}`, tw = hctx.measureText(txt).width;
-        hctx.fillStyle = "rgba(5,9,16,0.85)"; hctx.fillRect(paneW - tw - 14, yp - 8, tw + 10, 15);
-        hctx.fillStyle = "#fbbf24"; hctx.fillText(txt, paneW - tw - 9, yp + 3);
-      }
-    }
-    hctx.restore();
+      hctx.restore();
+    } catch { /* ignore transient resize/chart errors */ }
   }
-  requestAnimationFrame(drawHeat);
+  heatRaf = requestAnimationFrame(drawHeat);
   applyHeatToggle();
 
   /* ---------------- 状态 ---------------- */
-  let lastPrice = null, S = null;
+  let lastPrice = null, S = null, lastDecHtml = "", lastPosHtml = "";
   const isBinanceSource = source => source === "binance_spot" || source === "binance";
   const marketLabels = { binance_spot: "BINANCE · SPOT", binance: "BINANCE · PERP", mt5: "METATRADER 5", tradingview: "TRADINGVIEW" };
   let notifiedFeedFailure = "";
@@ -476,7 +534,8 @@
     subMode = preference('subMode') === 'htf' ? 'htf' : 'vol';
     showHeat = preference('showHeat') !== '0'; showVP = preference('showVP') !== '0';
     applySubMode();
-    heatSig = ''; hctx.clearRect(0, 0, hv.width, hv.height); octx.clearRect(0, 0, ov.width, ov.height);
+    heatSig = ''; ovSig = ''; lastDecHtml = ''; lastPosHtml = '';
+    hctx.clearRect(0, 0, hv.width, hv.height); octx.clearRect(0, 0, ov.width, ov.height);
     liveSeg = null; segs.clear(); setLive(false); streamAtBottom = true;
     pane.innerHTML = '<div class="stream-empty" id="streamEmpty">等待当前市场的分析…</div>';
     $('summaryText').textContent = '等待第一次决策…';
@@ -516,9 +575,10 @@
       const price = m.price == null ? '—' : Number(m.price).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 });
       const name = `${sourceNames[m.source] || m.source} · ${m.symbol} · ${m.interval}`;
       pick.title = `${name} · ${m.error || phase}${m.last_action ? ' · 最近：' + (ACT[m.last_action] || m.last_action) : ''}`;
-      pick.innerHTML = `<span><b>${esc(m.symbol)}</b>${esc(m.interval)}</span>
+      const pickHtml = `<span><b>${esc(m.symbol)}</b>${esc(m.interval)}</span>
         <span><strong>${esc(price)}</strong><small class="${m.position ? 'watch-pos' : m.pending ? 'watch-order' : ''}">${m.position ? '持仓' : m.pending ? '挂单' : '空仓'}</small></span>
         <span><i class="${m.error ? 'watch-fail' : ''}">${esc(phase)}</i><small>${esc(sourceNames[m.source] || m.source)}</small></span>`;
+      if (pick.__h !== pickHtml) { pick.innerHTML = pickHtml; pick.__h = pickHtml; }
       remove.disabled = data.markets.length <= 1;
       remove.title = remove.disabled ? '至少保留一个市场' : `移除 ${name}`;
       remove.setAttribute('aria-label', remove.title);
@@ -529,7 +589,7 @@
   }
 
   async function loadMarkets() {
-    if (!activeId || mutating) return;
+    if (document.hidden || !activeId || mutating) return;
     const version = marketVersion, current = view;
     const data = await readView('/api/markets');
     if (!data || !Array.isArray(data.markets) || version !== marketVersion || current !== view || mutating) return;
@@ -691,7 +751,7 @@
     }
     if (ready) { loadBars(); loadHeat(); }
     updateFeedDialog(s);
-    if (!isBinanceSource(s.source) || s.booting) HEAT = null;
+    if (!isBinanceSource(s.source) || s.booting) releaseHeat();
     if (s.booting) {
       lastPrice = null;
       $("symName").textContent = s.symbol || "—";
@@ -845,7 +905,7 @@
       if (d.reason) h += `<div class="reason">${esc(d.reason)}</div>`;
       h += `</div>`;
     }
-    $("decCards").innerHTML = h;
+    if (h !== lastDecHtml) { $("decCards").innerHTML = h; lastDecHtml = h; }
   }
 
   /* ---------------- AI 实时分析（SSE 流式 + 打字机） ---------------- */
@@ -912,43 +972,58 @@
     pane.appendChild(el);
     const g = { id: d.id, el, think: el.querySelector(".think"), thinkTxt: el.querySelector(".think-txt"),
                 chips: el.querySelector(".ana-chips"), ana: el.querySelector(".ana"), phase: d.phase,
-                rRaw: "", cRaw: "", rShown: 0, aShown: 0, chipSig: "", done: false };
+                rRaw: "", cRaw: "", rShown: 0, rRendered: -1, aShown: 0, chipSig: "", done: false };
     segs.set(d.id, g);
     while (segs.size > 8) { const [k, v] = segs.entries().next().value; v.el.remove(); segs.delete(k); }
     feedSeg(g, d.reasoning || "", d.content || "");
     if (instant) { g.rShown = g.rRaw.length; g.aShown = 1e9; }
     if (d.done) g.done = true;
+    scheduleTypeLoop();
     return g;
   }
-  function feedSeg(g, r, c) { g.rRaw += r; g.cRaw += c; }
+  function feedSeg(g, r, c) {
+    if (r || c) { g.rRaw += r; g.cRaw += c; scheduleTypeLoop(); }
+  }
 
-  // 打字机：每帧把显示长度往真实长度推进，积压越多推得越快
+  // 打字机：按需驱动（仅在有新字或流式进行中时调度 rAF，空闲时零 CPU/零强制回流）
+  let typeRaf = 0;
+  function scheduleTypeLoop() {
+    if (!typeRaf && !document.hidden) typeRaf = requestAnimationFrame(typeLoop);
+  }
   function typeLoop() {
+    typeRaf = 0;
+    if (document.hidden) return;
+    let keepRunning = false, changed = false;
     for (const g of segs.values()) {
       const rTarget = g.rRaw.length;
       if (g.rShown < rTarget) {
         g.rShown = Math.min(rTarget, g.rShown + Math.max(2, Math.ceil((rTarget - g.rShown) / 10)));
+        keepRunning = true;
       }
-      if (g.rShown > 0) {
+      if (g.rShown > 0 && g.rShown !== g.rRendered) {
+        g.rRendered = g.rShown;
         g.think.style.display = "";
         g.thinkTxt.textContent = g.rRaw.slice(Math.max(0, g.rShown - 900), g.rShown);
         g.thinkTxt.classList.toggle("long", g.thinkTxt.scrollHeight > g.thinkTxt.clientHeight + 2);
         g.thinkTxt.scrollTop = g.thinkTxt.scrollHeight;
+        changed = true;
       }
       const reason = partialStr(g.cRaw, "reason") ?? "";
-      if (g.aShown < reason.length) g.aShown = Math.min(reason.length, g.aShown + Math.max(1, Math.ceil((reason.length - g.aShown) / 14)));
+      if (g.aShown < reason.length) {
+        g.aShown = Math.min(reason.length, g.aShown + Math.max(1, Math.ceil((reason.length - g.aShown) / 14)));
+        keepRunning = true;
+      }
       const shown = reason.slice(0, g.aShown);
       const live = !g.done || g.aShown < reason.length;
       const caret = live && g === liveSeg ? '<span class="caret"></span>' : "";
       const html = esc(shown) + caret;
-      if (g.ana.__h !== html) { g.ana.innerHTML = html; g.ana.__h = html; }
+      if (g.ana.__h !== html) { g.ana.innerHTML = html; g.ana.__h = html; changed = true; }
       const sig = g.cRaw.length;
-      if (sig !== g.chipSig) { g.chipSig = sig; const ch = chipsHtml(g.cRaw, g.phase); if (g.chips.__h !== ch) { g.chips.innerHTML = ch; g.chips.__h = ch; } }
+      if (sig !== g.chipSig) { g.chipSig = sig; const ch = chipsHtml(g.cRaw, g.phase); if (g.chips.__h !== ch) { g.chips.innerHTML = ch; g.chips.__h = ch; changed = true; } }
     }
-    if (streamAtBottom) pane.scrollTop = pane.scrollHeight;
-    requestAnimationFrame(typeLoop);
+    if (changed && streamAtBottom) pane.scrollTop = pane.scrollHeight;
+    if (keepRunning) typeRaf = requestAnimationFrame(typeLoop);
   }
-  requestAnimationFrame(typeLoop);
 
   function setLive(on) { $("streamBox").classList.toggle("live", on); }
 
@@ -980,7 +1055,7 @@
     });
     on("end", e => {
       const d = JSON.parse(e.data);
-      const g = segs.get(d.id); if (g) g.done = true;
+      const g = segs.get(d.id); if (g) { g.done = true; scheduleTypeLoop(); }
       setLive(false);
     });
     es.onerror = () => {
@@ -1029,7 +1104,7 @@
     } else {
       h = `<div class="card"><div class="empty">空仓 · 没有挂单</div></div>`;
     }
-    $("tab-position").innerHTML = h;
+    if (h !== lastPosHtml) { $("tab-position").innerHTML = h; lastPosHtml = h; }
   }
 
   function tlItem(st) {
@@ -2183,8 +2258,23 @@
     } catch { if (view === current) toast('服务未连接'); }
   };
 
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (ovRaf) { cancelAnimationFrame(ovRaf); ovRaf = 0; }
+      if (heatRaf) { cancelAnimationFrame(heatRaf); heatRaf = 0; }
+      if (typeRaf) { cancelAnimationFrame(typeRaf); typeRaf = 0; }
+      return;
+    }
+    ovSig = ""; heatSig = "";
+    if (!ovRaf) ovRaf = requestAnimationFrame(drawOverlay);
+    if (!heatRaf) heatRaf = requestAnimationFrame(drawHeat);
+    scheduleTypeLoop();
+    loadState(); loadBars(); loadHeat();
+    if (activeId) loadMarkets();
+  });
+
   loadState();
-  setInterval(loadState, 1000);
-  setInterval(loadBars, 2500);
-  setInterval(loadHeat, 3000);
+  setInterval(() => { if (!document.hidden) loadState(); }, 1000);
+  setInterval(() => { if (!document.hidden) loadBars(); }, 2500);
+  setInterval(() => { if (!document.hidden) loadHeat(); }, 3000);
 })();
