@@ -114,6 +114,7 @@ class DemoEngine:
         self.active = "m1"
         self.paused = False
         self.prompt_lang = "en"
+        self.strategy_pack = "al-brooks-pa"
         self.rr_policy = "preserve_sl"
         self.focused_seed = True
         self.atr_mult = 0.75
@@ -366,6 +367,8 @@ class DemoEngine:
                 "rr_policy": self.rr_policy,
                 "focused_seed": self.focused_seed,
                 "prompt_lang": self.prompt_lang,
+                "strategy_pack": self.strategy_pack,
+                "strategy_packs": __import__("sim.packs", fromlist=["list_packs"]).list_packs(),
                 "card_max_prompt_chars": 36000,
                 "spread_bps": self.spread_bps,
                 "slippage_bps": self.slippage_bps,
@@ -393,6 +396,11 @@ class DemoEngine:
             changed = []
             if "prompt_lang" in body and body["prompt_lang"] in ("en", "zh"):
                 self.prompt_lang = body["prompt_lang"]; changed.append("Prompt语言")
+            if "strategy_pack" in body:
+                from sim import packs as PACKS
+                sp = str(body["strategy_pack"]).strip().lower()
+                if PACKS.get_pack(sp) is not None:
+                    self.strategy_pack = sp; changed.append("流派知识包")
             if "rr_policy" in body and body["rr_policy"] in ("preserve_sl", "clamp_sl"):
                 self.rr_policy = body["rr_policy"]; changed.append("止损策略")
             if "focused_seed" in body:

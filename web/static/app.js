@@ -1450,6 +1450,8 @@
       : `<button type="button" class="switch assist-gate" id="${id}" aria-label="${esc(name)} (${esc(restriction)})" aria-haspopup="dialog"><span class="slider" aria-hidden="true"></span></button>`;
     const sa = CFG.sources.map(([v]) => `<option value="${v}">${esc(sourceName(v))}</option>`).join("");
     const iv = CFG.intervals.map(x => `<option value="${x}">${x}</option>`).join("");
+    const packOpts = (CFG.strategy_packs || [{ id: "al-brooks-pa", name: "Al Brooks Price Action", name_zh: "Al Brooks 价格行为学" }])
+      .map(p => `<option value="${esc(p.id)}">${esc(I18N.getLang() === "zh" ? (p.name_zh || p.name) : p.name)}</option>`).join("");
     const symbolOptions = CFG.presets.map(x => `<option value="${esc(x)}"></option>`).join("");
     $("tab-settings").innerHTML = `
       ${activeId ? `<div class="set-hint">${T("set_cur_mkt", { src: esc(sourceName(CFG.source)), sym: esc(CFG.symbol), iv: esc(CFG.interval) })}</div>` : ''}
@@ -1616,6 +1618,11 @@
           <div class="set-hint">${T("hint_prompt_lang")}</div>
         </div>
         <div class="settings-item">
+          <div class="set-row"><label>${T("lbl_strategy_pack")}</label>
+            <select class="sel w" id="setStrategyPack">${packOpts}</select></div>
+          <div class="set-hint">${T("hint_strategy_pack")}</div>
+        </div>
+        <div class="settings-item">
           <div class="set-row"><label>${T("lbl_rr_policy")}</label>
             <select class="sel w" id="setRrPolicy">
               <option value="preserve_sl">${T("opt_preserve_sl")}</option>
@@ -1731,6 +1738,7 @@
     if ($("trTf")) $("trTf").value = CFG.interval;
     if ($("setEffort")) $("setEffort").value = (CFG.model && CFG.model.reasoning_effort) || "";
     if ($("setPromptLang")) $("setPromptLang").value = CFG.prompt_lang || "zh";
+    if ($("setStrategyPack")) $("setStrategyPack").value = CFG.strategy_pack || "al-brooks-pa";
     if ($("setRrPolicy")) $("setRrPolicy").value = CFG.rr_policy || "preserve_sl";
     if ($("nLevel")) $("nLevel").value = (CFG.notify && CFG.notify.level) || "all";
     if ($("exMode") && CFG.exec) {
@@ -1887,6 +1895,10 @@
     };
     $("setPromptLang").onchange = async () => {
       const r = await postCfg({ prompt_lang: $("setPromptLang").value });
+      if (r) CFG = r.config;
+    };
+    $("setStrategyPack").onchange = async () => {
+      const r = await postCfg({ strategy_pack: $("setStrategyPack").value });
       if (r) CFG = r.config;
     };
     $("setRrPolicy").onchange = async () => {

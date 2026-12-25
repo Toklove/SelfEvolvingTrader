@@ -1,0 +1,10 @@
+{
+  "id": "ict-smc",
+  "name": "ICT / Smart Money Concepts",
+  "name_zh": "ICT / 聪明钱结构 (SMC)",
+  "version": "1.0.0",
+  "author": "Self-Evolving Trader",
+  "description": "Liquidity sweeps, Break of Structure (BOS), Change of Character (CHoCH), Fair Value Gaps (FVG), Order Blocks, and Premium/Discount arrays.",
+  "description_zh": "流动性扫损、结构突破 (BOS)、性质转换 (CHoCH)、公允价值缺口 (FVG)、订单块 (OB) 与溢价/折价区执行。",
+  "tags": ["ict", "smc", "fvg", "order-block", "liquidity"]
+}

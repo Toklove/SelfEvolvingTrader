@@ -12,7 +12,9 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-configure-an-openai-compatible-llm-endpoint)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#binance-futures-testnet-and-live-execution)
-[![Tests](https://img.shields.io/badge/Tests-150%20Passed-2ee6b6)](#running-tests)
+[![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-154%20Passed-2ee6b6)](#running-tests)
+[![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#mcp-server-integration)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 *Standard OpenAI-Compatible API · Zero Hidden Routing · Strict Look-Ahead Bias Prevention · Paper / Binance Testnet / Live Futures*
@@ -234,6 +236,39 @@ trader-report --live
 
 ---
 
+## Pluggable Strategy Packs, MCP Server & Multi-Exchange Adapters
+
+### Strategy Packs (`knowledge/packs/`)
+Switch trading methodologies via `STRATEGY_PACK` in `.env` or **Settings → RULES → Strategy Pack** without touching engine code (all packs share the same counterfactual Experience Card engine):
+- **`al-brooks-pa`** *(default)* — Al Brooks bar-by-bar Price Action, 5 market cycles, EMA20, Measured Moves
+- **`ict-smc`** — Liquidity sweeps, BOS/CHoCH, Fair Value Gaps (FVG), Order Blocks, Premium/Discount
+- **`wyckoff`** — Accumulation/Distribution, Springs, UTAD, Sign of Strength/Weakness, Effort vs. Result
+- **`chanlun`** — Chan Theory (缠论): Fractals, Zhongshu pivots, Beichi divergence, 1st/2nd/3rd Buy & Sell
+
+Community PRs adding new packs are welcome — see [knowledge/packs/README.md](knowledge/packs/README.md).
+
+### MCP Server Integration
+Expose regime classification, Strategy Packs, Experience Card retrieval, and performance reports directly to **Claude Desktop, Cursor, Codex, or Antigravity** over zero-dependency JSON-RPC 2.0 stdio:
+
+```json
+{
+  "mcpServers": {
+    "self-evolving-trader": {
+      "command": "trader-mcp"
+    }
+  }
+}
+```
+
+### Multi-Exchange Execution Adapters (`web/exchanges/`)
+In addition to the built-in Binance USDT-M Futures executor, `web/exchanges/` provides a unified `ExchangeAdapter` interface with shared risk-based sizing (`compute_risk_qty`) and symbol normalization (`BTCUSDT` → `BTC-USDT-SWAP` / `BTC`) for:
+- **Binance USDT-M Futures** (`BinanceAdapter` — Testnet & Live)
+- **OKX V5 Perpetual Swap** (`OKXPerpAdapter` — Demo/Testnet & Live)
+- **Bybit V5 Linear Perpetual** (`BybitLinearAdapter` — Testnet & Live)
+- **Hyperliquid Perpetual DEX** (`HyperliquidAdapter` — Testnet & Mainnet `/info` + pluggable EIP-712 signer)
+
+---
+
 ## Docker Deployment (Recommended for 24/7 VPS)
 
 ```bash
@@ -259,6 +294,8 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   ├── fetch_binance.py     # Paginated public Binance historical kline fetcher with progress bar
 │   ├── runner.py            # Multi-threaded backtester & deficit-targeted regime trainer
 │   ├── benchmark.py         # Automated out-of-sample A/B ablation & multi-model SVG chart generator
+│   ├── packs.py             # Pluggable trading Strategy Packs discovery & loader
+│   ├── mcp_server.py        # Zero-dependency JSON-RPC 2.0 stdio MCP Server (trader-mcp)
 │   └── report.py            # Performance metrics, cost attribution, Triple-Barrier checks & card analytics
 ├── microstructure/          # Binance WS L2 order book, trade flow, Volume Profile, options & anti-look-ahead replay
 ├── web/                     # FastAPI server, LiveEngine, multi-market manager, executor, notifiers & frontend
@@ -267,6 +304,7 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   ├── live.py              # Real-time inference engine, intrabar settlement, checkpoint recovery & SSE stream
 │   ├── markets.py           # Concurrent multi-market manager (up to 12 feeds)
 │   ├── binance_exec.py      # Signed Binance USDT-M Futures Testnet / Live executor & risk guardrails
+│   ├── exchanges/           # Unified multi-exchange adapters (Binance / OKX V5 / Bybit V5 / Hyperliquid)
 │   ├── trainer.py           # Background concurrent web trainer with live dual progress bars
 │   ├── notify.py            # Multi-channel notifier (Feishu / Telegram / Discord / WeCom / Webhook)
 │   ├── card_browser.py      # Card charge progress stats & multi-dimensional filtering
@@ -275,8 +313,9 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 ├── knowledge/
 │   ├── seed_en/             # English Al Brooks Price Action & 5-regime reference guides (8 seed files)
 │   ├── seed/                # Chinese Al Brooks Price Action & 5-regime reference guides (8 seed files)
+│   ├── packs/               # Pluggable Strategy Packs (ict-smc, wyckoff, chanlun + contributor guide)
 │   └── cards/               # Evolved Experience Cards (per-regime JSONL, shared across EN/ZH, gitignored)
-├── tests/                   # Unit test suite (150 tests)
+├── tests/                   # Unit test suite (154 tests)
 ├── Dockerfile               # Container build definition
 └── docker-compose.yml       # One-command Docker Compose orchestration
 ```

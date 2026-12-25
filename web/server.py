@@ -176,6 +176,15 @@ def api_config():
     return _read('get_config')
 
 
+@app.get("/api/packs")
+def api_packs():
+    from sim import packs as PACKS
+    return JSONResponse({
+        "active": demo_engine.strategy_pack if demo_engine is not None else C.get_strategy_pack(),
+        "packs": PACKS.list_packs(),
+    })
+
+
 @app.post("/api/config")
 async def api_set_config(req: Request):
     body = await req.json()
@@ -318,6 +327,12 @@ async def api_notify_test(req: Request):
         return JSONResponse({"ok": False, "error": "请从通知设置页发起测试"}, status_code=415)
     result = await run_in_threadpool(NOTIFY.test_all)
     return JSONResponse(result)
+
+
+@app.get("/api/exec/exchanges")
+def api_exec_exchanges():
+    from web.exchanges import list_exchanges
+    return JSONResponse({"exchanges": list_exchanges()})
 
 
 @app.get("/api/exec/status")

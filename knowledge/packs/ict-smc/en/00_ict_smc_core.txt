@@ -1,0 +1,17 @@
+[Reference guide — ICT / Smart Money Concepts Strategy Pack]
+
+1. Market Structure & Bias (Higher Timeframe First)
+- Identify Higher-Timeframe (HTF) Draw on Liquidity (DOL): equal highs (EQH), equal lows (EQL), prior session highs/lows, and unfilled Fair Value Gaps (FVG).
+- BOS (Break of Structure): candle body close beyond a prior swing high (bullish) or swing low (bearish) confirming trend continuation.
+- CHoCH / MSS (Market Structure Shift): displacement close breaking the counter-swing after a liquidity sweep, signaling potential reversal.
+
+2. Entry Model (Liquidity Sweep -> Displacement -> PD Array)
+- Wait for price to sweep resting liquidity (BSL above highs or SSL below lows) before looking for a reversal or continuation leg.
+- Confirm displacement: an energetic 1–3 bar impulse leaving a 3-candle Fair Value Gap (FVG) or Order Block (last opposing candle before displacement).
+- Premium vs. Discount: favor longs below the 50% equilibrium of the dealing range (Discount) and shorts above 50% (Premium).
+- Map SMC context cleanly into our five canonical market regimes (`Bull Spike`, `Bear Spike`, `Bull Channel`, `Bear Channel`, `Trading Range`).
+
+3. Stop-Loss, Targets & Risk Discipline
+- Structural stop-loss goes beyond the liquidity sweep extreme or the opposite side of the Order Block.
+- TP1 targets the first internal liquidity pool or dealing-range equilibrium (>= min ATR and R:R); TP2 targets opposing external liquidity (EQH/EQL or HTF FVG).
+- Avoid trading mid-range chop with overlapping dojis (skip or hold until liquidity is swept).

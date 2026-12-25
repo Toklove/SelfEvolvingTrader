@@ -12,7 +12,9 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-配置-openai-兼容模型接口)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#币安合约测试网与实盘执行)
-[![Tests](https://img.shields.io/badge/Tests-150%20Passed-2ee6b6)](#运行测试)
+[![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-154%20Passed-2ee6b6)](#运行测试)
+[![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#流派知识包mcp-server-与多交易所适配)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 *纯标准 OpenAI 兼容接口 · 零隐藏路由 · 严格防未来函数 · 支持模拟盘 / 币安测试网 / 币安实盘合约*
@@ -226,6 +228,35 @@ trader-report --live
 
 ---
 
+## 流派知识包、MCP Server 与多交易所适配
+
+### 1. 交易流派知识包插件化（`knowledge/packs/`）
+可通过 `.env` 的 `STRATEGY_PACK` 或 Web 端 **「设置 → RULES → 交易流派知识包」** 一键切换交易方法论（复用同一套状态机与反事实经验卡引擎）：
+- **`al-brooks-pa`** *(默认)* — Al Brooks 逐根价格行为学与五大周期
+- **`ict-smc`** — ICT / 聪明钱流动性扫损、BOS/CHoCH、FVG 与订单块
+- **`wyckoff`** — 威科夫吸筹/派发、Spring/UTAD 与量价努力结果分析
+- **`chanlun`** — 缠论顶底分型、中枢震荡、背驰与一二三类买卖点
+
+欢迎按 [knowledge/packs/README.md](knowledge/packs/README.md) 提交 PR 贡献更多流派包。
+
+### 2. MCP Server 接入（`trader-mcp`）
+零额外依赖的标准 JSON-RPC 2.0 stdio MCP 服务，可直接接入 **Claude Desktop / Cursor / Codex / Antigravity**，提供市场周期因果识别、流派知识包读取、经验卡检索与绩效报告查询：
+
+```json
+{
+  "mcpServers": {
+    "self-evolving-trader": {
+      "command": "trader-mcp"
+    }
+  }
+}
+```
+
+### 3. 多交易所执行适配器（`web/exchanges/`）
+在内置币安 U 本位合约执行器之外，提供统一的 `ExchangeAdapter` 接口、固定风险算仓与合约符号自动归一化，覆盖 **Binance USDT-M**、**OKX V5 永续（支持模拟盘）**、**Bybit V5 线性永续（测试网/实盘）** 以及 **Hyperliquid 永续 DEX（测试网/主网 `/info` + 可插拔 EIP-712 签名钩子）**。
+
+---
+
 ## Docker 一键部署（推荐 VPS 7×24 运行）
 
 ```bash
@@ -251,6 +282,8 @@ docker compose up -d --build
 │   ├── fetch_binance.py     # 币安公开历史 K 线分页拉取器（含进度条）
 │   ├── runner.py            # 多线程并发回测与按缺口定向采样训练器
 │   ├── benchmark.py         # 样本外自动消融评测与多模型 Markdown/SVG 权益曲线生成器
+│   ├── packs.py             # 可插拔交易流派知识包发现与加载器
+│   ├── mcp_server.py        # 零依赖 JSON-RPC 2.0 stdio MCP 服务（trader-mcp）
 │   └── report.py            # 量化绩效、成本拆解、三重障碍体检与经验卡报告
 ├── microstructure/          # 币安 WebSocket L2 盘口、逐笔成交、Volume Profile、期权与防未来函数回放
 ├── web/                     # FastAPI 服务、LiveEngine、多市场管理器、执行器、通知器与前端页面
@@ -259,6 +292,7 @@ docker compose up -d --build
 │   ├── live.py              # 实时推演引擎、盘中结算、断点恢复与 SSE 流
 │   ├── markets.py           # 多市场同时监控管理器（最多 12 路）
 │   ├── binance_exec.py      # 币安 U 本位合约 Testnet / Live 签名执行与风控护栏
+│   ├── exchanges/           # 统一多交易所执行适配器（Binance / OKX V5 / Bybit V5 / Hyperliquid）
 │   ├── trainer.py           # Web 后台并发训练与实时双进度条管理器
 │   ├── notify.py            # 多通道通知器（Telegram / Discord / 企业微信 / 通用 Webhook）
 │   ├── card_browser.py      # 经验卡充能进度统计与多维筛选
@@ -267,8 +301,9 @@ docker compose up -d --build
 ├── knowledge/
 │   ├── seed_en/             # 英文版 Al Brooks 价格行为与五大市场周期参考资料（8 份）
 │   ├── seed/                # 中文版 Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
+│   ├── packs/               # 可插拔流派知识包（ict-smc / wyckoff / chanlun + 贡献指南）
 │   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，中英互通，默认 gitignore）
-├── tests/                   # 单元测试套件（150 tests）
+├── tests/                   # 单元测试套件（154 tests）
 ├── Dockerfile               # 容器构建文件
 └── docker-compose.yml       # Docker Compose 一键编排
 ```

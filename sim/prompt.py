@@ -191,9 +191,15 @@ def _read_seed(name: str, lang: str = "zh") -> str:
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
-def all_seed(lang: str | None = None) -> str:
-    """把 seed 目录下所有资料拼成一段（plan 阶段需要对比全部五个周期）。"""
+def all_seed(lang: str | None = None, *, pack: str | None = None) -> str:
+    """把当前策略流派包下所有资料拼成一段（plan 阶段需要对比全部五个周期）。"""
     eff = C.get_prompt_lang(lang)
+    eff_pack = C.get_strategy_pack(pack)
+    if eff_pack != "al-brooks-pa":
+        from . import packs as PACKS
+        custom = PACKS.load_custom_pack_seed(eff_pack, eff, focused_cycle=None)
+        if custom:
+            return custom
     return _all_seed_cached(eff)
 
 
@@ -217,10 +223,16 @@ def _all_seed_cached(lang: str) -> str:
     return "\n\n".join(parts)
 
 
-def focused_seed(cycle: str, lang: str | None = None) -> str:
+def focused_seed(cycle: str, lang: str | None = None, *, pack: str | None = None) -> str:
     """精简 seed：仅加载通用 3 份 + 当前周期 1 份（比全量省约 45% system prompt token）。"""
     eff = C.get_prompt_lang(lang)
     canon = C.normalize_cycle(cycle) or cycle
+    eff_pack = C.get_strategy_pack(pack)
+    if eff_pack != "al-brooks-pa":
+        from . import packs as PACKS
+        custom = PACKS.load_custom_pack_seed(eff_pack, eff, focused_cycle=canon)
+        if custom:
+            return custom
     return _focused_seed_cached(canon, eff)
 
 

@@ -1,0 +1,10 @@
+{
+  "id": "chanlun",
+  "name": "Chan Theory (Chanlun)",
+  "name_zh": "缠论结构与买卖点 (Chanlun)",
+  "version": "1.0.0",
+  "author": "Self-Evolving Trader",
+  "description": "Fractals, Strokes, Pivots (Zhongshu), Divergence (Beichi), and 1st/2nd/3rd Buy & Sell points mapped onto multi-timeframe price action.",
+  "description_zh": "顶底分型、笔与线段、中枢震荡、趋势背驰以及一二三类买卖点的多级别联立执行框架。",
+  "tags": ["chanlun", "zhongshu", "beichi", "quant", "zh"]
+}

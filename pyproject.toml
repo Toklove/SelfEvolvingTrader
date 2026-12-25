@@ -30,6 +30,7 @@ trader-fetch = "sim.fetch_binance:main"
 trader-backtest = "sim.runner:main"
 trader-report = "sim.report:main"
 trader-benchmark = "sim.benchmark:main"
+trader-mcp = "sim.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["sim*", "web*", "microstructure*", "viz*"]

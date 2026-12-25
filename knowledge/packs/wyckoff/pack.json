@@ -1,0 +1,10 @@
+{
+  "id": "wyckoff",
+  "name": "Wyckoff Market Cycles",
+  "name_zh": "威科夫量价周期 (Wyckoff)",
+  "version": "1.0.0",
+  "author": "Self-Evolving Trader",
+  "description": "Accumulation, Markup, Distribution, Markdown, Springs, Upthrusts (UTAD), Sign of Strength (SOS), and Effort vs. Result volume analysis.",
+  "description_zh": "吸筹、拉升、派发、下跌、弹簧效应 (Spring)、上冲回落 (UTAD)、强势信号 (SOS) 与努力与结果量价分析。",
+  "tags": ["wyckoff", "vsa", "volume", "spring", "utad"]
+}

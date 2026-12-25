@@ -76,6 +76,13 @@ def _norm_lang(val: str | None, default: str = "zh") -> str:
 
 
 PROMPT_LANG = _norm_lang(os.environ.get("PROMPT_LANG", "zh"), default="zh")
+STRATEGY_PACK = os.environ.get("STRATEGY_PACK", "al-brooks-pa").strip().lower() or "al-brooks-pa"
+
+
+def get_strategy_pack(pack_id: str | None = None) -> str:
+    """返回当前生效的交易流派知识包 ID（默认 'al-brooks-pa'）。"""
+    val = (pack_id if pack_id is not None else STRATEGY_PACK) or "al-brooks-pa"
+    return str(val).strip().lower() or "al-brooks-pa"
 
 
 def get_prompt_lang(lang: str | None = None) -> str:

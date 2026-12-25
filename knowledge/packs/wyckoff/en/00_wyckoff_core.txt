@@ -1,0 +1,14 @@
+[Reference guide — Wyckoff Market Cycles Strategy Pack]
+
+1. Four Wyckoff Phases & Effort vs. Result
+- Accumulation (Trading Range after decline): Selling Climax (SC), Automatic Rally (AR), Secondary Tests (ST) with shrinking downside volume/CVD, Spring (shakeout below support with swift reclaim), Sign of Strength (SOS), and Last Point of Support (LPS).
+- Distribution (Trading Range after advance): Buying Climax (BC), Automatic Reaction (AR), Upthrust / UTAD (failed breakout above resistance with bearish CVD absorption), Sign of Weakness (SOW), and Last Point of Supply (LPSY).
+- Markup / Markdown map directly to `Bull Spike` / `Bull Channel` and `Bear Spike` / `Bear Channel`.
+
+2. Entry Triggers & Volume/CVD Confirmation
+- Spring / UTAD reversals require swift close back inside the range + confirming delta/CVD shift; place stop-entry beyond the confirmation bar with structural SL outside the Spring low or UTAD high.
+- LPS / LPSY pullbacks on declining volume after an SOS/SOW breakout offer highest-probability with-trend entries (`place_stop`).
+- Effort vs. Result anomaly: huge volume spike with narrow candle spread and failing CVD warns of absorption near boundaries.
+
+3. Targets & Risk Management
+- Use cause-and-effect range height projection (Measured Move) for TP1/TP2; do not chase mid-range chop during Phase B building of cause.

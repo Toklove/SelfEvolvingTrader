@@ -1156,6 +1156,11 @@ class LiveEngine:
                 C.FOCUSED_CYCLE_SEED = bool(s["focused_seed"])
             if "prompt_lang" in s and str(s["prompt_lang"]).strip().lower() in ("en", "zh"):
                 C.PROMPT_LANG = str(s["prompt_lang"]).strip().lower()
+            if "strategy_pack" in s:
+                from sim import packs as PACKS
+                sp = str(s["strategy_pack"]).strip().lower()
+                if PACKS.get_pack(sp) is not None:
+                    C.STRATEGY_PACK = sp
             if "card_max_prompt_chars" in s:
                 C.CARD_MAX_PROMPT_CHARS = max(0, int(s["card_max_prompt_chars"]))
             if "spread_bps" in s:
@@ -1175,7 +1180,7 @@ class LiveEngine:
                 "atr_mult": C.ATR_MULT, "min_tp1_atr": C.MIN_TP1_ATR,
                 "cards_per_side": C.CARDS_PER_SIDE, "feishu_webhook_url": self.feishu_webhook_url,
                 "rr_policy": C.RR_POLICY, "focused_seed": C.FOCUSED_CYCLE_SEED,
-                "prompt_lang": C.get_prompt_lang(),
+                "prompt_lang": C.get_prompt_lang(), "strategy_pack": C.get_strategy_pack(),
                 "card_max_prompt_chars": C.CARD_MAX_PROMPT_CHARS,
                 "spread_bps": C.SPREAD_BPS, "slippage_bps": C.SLIPPAGE_BPS,
                 "commission_bps": C.COMMISSION_BPS}
@@ -1203,6 +1208,8 @@ class LiveEngine:
             "rr_policy": C.RR_POLICY,
             "focused_seed": C.FOCUSED_CYCLE_SEED,
             "prompt_lang": C.get_prompt_lang(),
+            "strategy_pack": C.get_strategy_pack(),
+            "strategy_packs": __import__("sim.packs", fromlist=["list_packs"]).list_packs(),
             "card_max_prompt_chars": C.CARD_MAX_PROMPT_CHARS,
             "spread_bps": C.SPREAD_BPS,
             "slippage_bps": C.SLIPPAGE_BPS,
@@ -1246,6 +1253,12 @@ class LiveEngine:
                 if pl not in ("en", "zh"):
                     return {"ok": False, "error": "无效的提示词语言（仅支持 en / zh）"}
                 C.PROMPT_LANG = pl; changed.append("Prompt语言")
+            if "strategy_pack" in body:
+                from sim import packs as PACKS
+                sp = str(body["strategy_pack"]).strip().lower()
+                if PACKS.get_pack(sp) is None:
+                    return {"ok": False, "error": f"无效的交易流派包：{sp}"}
+                C.STRATEGY_PACK = sp; changed.append("流派知识包")
             if "card_max_prompt_chars" in body:
                 C.CARD_MAX_PROMPT_CHARS = max(0, int(body["card_max_prompt_chars"])); changed.append("经验卡字数上限")
             if "spread_bps" in body:

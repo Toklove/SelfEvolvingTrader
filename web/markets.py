@@ -71,6 +71,11 @@ def _globals(data):
     if pl not in ('en', 'zh'):
         raise ValueError('无效的提示词语言（仅支持 en / zh）')
     values['prompt_lang'] = pl
+    from sim import packs as PACKS
+    sp = str(data.get('strategy_pack', C.get_strategy_pack())).strip().lower()
+    if PACKS.get_pack(sp) is None:
+        raise ValueError(f'无效的交易流派包：{sp}')
+    values['strategy_pack'] = sp
     url = data.get('feishu_webhook_url', '')
     if not isinstance(url, str) or (url.strip() and not live._FEISHU_URL.fullmatch(url.strip())):
         raise ValueError('请填写飞书自定义机器人的 HTTPS Webhook URL')
@@ -118,6 +123,7 @@ class MarketManager:
         C.FOCUSED_CYCLE_SEED = self.shared['focused_seed']
         C.RR_POLICY = self.shared['rr_policy']
         C.PROMPT_LANG = self.shared['prompt_lang']
+        C.STRATEGY_PACK = self.shared['strategy_pack']
         keys = set()
         for row in rows:
             mid = row['id']
@@ -369,6 +375,7 @@ class MarketManager:
                     C.FOCUSED_CYCLE_SEED = self.shared['focused_seed']
                     C.RR_POLICY = self.shared['rr_policy']
                     C.PROMPT_LANG = self.shared['prompt_lang']
+                    C.STRATEGY_PACK = self.shared['strategy_pack']
                     self._apply_shared(e)
                     return result
             for engine in self.engines.values():

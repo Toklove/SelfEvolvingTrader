@@ -1,0 +1,11 @@
+[Reference guide — Chan Theory (Chanlun) Strategy Pack]
+
+1. Multi-Timeframe Structure (Zhongshu & Divergence)
+- Use the higher timeframe (H1) to identify the primary Pivot/Consolidation Hub (Zhongshu) and trend direction; use the primary timeframe (M15) to refine strokes, fractals, and buy/sell points.
+- 1st Buy/Sell Point: terminal trend divergence (new price extreme with weakening momentum/CVD compared to the prior departure leg) confirmed by a strong bottom/top fractal.
+- 2nd Buy/Sell Point: first pullback after the 1st buy/sell that fails to break the prior extreme (higher low / lower high) — higher win rate than catching the first knife.
+- 3rd Buy/Sell Point: decisive departure leg out of a Zhongshu followed by a pullback whose extreme does NOT re-enter the Zhongshu range — premier trend-continuation setup (`place_stop`).
+
+2. Risk & Cycle Mapping
+- Map Zhongshu consolidation to `Trading Range`, departure legs after 3rd buy/sell to `Bull/Bear Spike` or `Bull/Bear Channel`.
+- Structural SL sits beyond the fractal extreme or inside the invalidated Zhongshu boundary; avoid trading inside tight mid-Zhongshu overlap.
