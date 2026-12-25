@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in the terminal, backtester, MCP server, or exchange adapters.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please include enough detail so we can reproduce it cleanly.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `self-evolving-trader --demo` (or command used)
+        2. Click '...'
+        3. See error '...'
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Web Terminal / Charts UI
+        - Live Market Monitor / SSE Stream
+        - Backtest / Experience Cards / Benchmark
+        - Strategy Packs
+        - MCP Server (trader-mcp)
+        - Exchange Execution Adapter (Binance / OKX / Bybit / Hyperliquid)
+        - Docker / Setup / CI
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Traceback
+      description: Please strip any API keys or secrets before pasting.
+      render: shell
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g. Python 3.12, Ubuntu 24.04 / macOS / Windows, v0.3.0"

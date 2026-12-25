@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest an improvement, new exchange adapter, or new capability.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What workflow or trading use case does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Strategy Packs & Knowledge Evolution
+        - MCP Server & Agent Integrations
+        - Exchange Execution / Risk Controls
+        - Benchmarking & Analytics
+        - Web UI / Replay Experience
+        - Notifications (Telegram / Discord / Webhook)
+        - Other

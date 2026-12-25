@@ -1,0 +1,31 @@
+name: Propose or Submit a Strategy Pack
+description: Suggest or contribute a new pluggable trading methodology (e.g. Turtle, Auction Market Theory, Volume Profile).
+labels: ["strategy-pack"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Strategy Packs live in `knowledge/packs/<pack-id>/` and require zero Python changes.
+        See [knowledge/packs/README.md](https://github.com/Toklove/SelfEvolvingTrader/blob/main/knowledge/packs/README.md) for the directory schema.
+  - type: input
+    id: pack_name
+    attributes:
+      label: Strategy Pack Name & Slug
+      placeholder: "e.g. Auction Market Theory (amt-market-profile)"
+    validations:
+      required: true
+  - type: textarea
+    id: core_rules
+    attributes:
+      label: Core Setups, Regimes & Risk Rules
+      description: Briefly summarize the key setups, entry triggers, invalidation rules, and target markets/timeframes.
+    validations:
+      required: true
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution Status
+      options:
+        - label: I plan to open a PR with English seed files (`en/`)
+        - label: I also plan to include Chinese seed files (`zh/`)
+        - label: Looking for someone in the community to help author this pack

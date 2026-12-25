@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Live Interactive Replay Demo
+    url: https://toklove.github.io/SelfEvolvingTrader/
+    about: Try the pre-built replay episodes in your browser with zero installation.
+  - name: Community Discussions & Strategy Sharing
+    url: https://github.com/Toklove/SelfEvolvingTrader/discussions
+    about: Ask questions, share backtest results, or discuss new Strategy Packs.
