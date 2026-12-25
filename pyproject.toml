@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "self-evolving-trader"
-version = "0.2.0"
+version = "0.3.0"
 description = "Price Action + Microstructure AI paper-trading, live signal analysis, and experience-card evolution system"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -29,6 +29,7 @@ self-evolving-trader = "web.server:main"
 trader-fetch = "sim.fetch_binance:main"
 trader-backtest = "sim.runner:main"
 trader-report = "sim.report:main"
+trader-benchmark = "sim.benchmark:main"
 
 [tool.setuptools.packages.find]
 include = ["sim*", "web*", "microstructure*", "viz*"]

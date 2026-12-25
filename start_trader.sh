@@ -12,12 +12,14 @@ HOST="${TRADER_HOST:-127.0.0.1}"
 PORT="${TRADER_PORT:-8777}"
 CHECK_ONLY=0
 OPEN_BROWSER=1
+DEMO_FLAG=()
 
 usage() {
   cat <<'EOF'
 Usage: ./start_trader.sh [options]
 
 Options:
+  --demo         Start in offline zero-API-key demo mode (synthetic data + sample cards)
   --check        Check Python version and dependencies without starting the server
   --no-browser   Do not automatically open the browser
   --host HOST    Bind address (default: 127.0.0.1 or $TRADER_HOST)
@@ -28,6 +30,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --demo) DEMO_FLAG=(--demo); shift ;;
     --check) CHECK_ONLY=1; shift ;;
     --no-browser) OPEN_BROWSER=0; shift ;;
     --host) HOST="$2"; shift 2 ;;
@@ -115,4 +118,4 @@ if [[ "$OPEN_BROWSER" -eq 1 ]]; then
   ) &
 fi
 
-exec "$PY" -m web.server --host "$HOST" --port "$PORT"
+exec "$PY" -m web.server --host "$HOST" --port "$PORT" "${DEMO_FLAG[@]}"

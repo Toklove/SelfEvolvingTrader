@@ -12,7 +12,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-配置-openai-兼容模型接口)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#币安合约测试网与实盘执行)
-[![Tests](https://img.shields.io/badge/Tests-147%20Passed-2ee6b6)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-150%20Passed-2ee6b6)](#运行测试)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 *纯标准 OpenAI 兼容接口 · 零隐藏路由 · 严格防未来函数 · 支持模拟盘 / 币安测试网 / 币安实盘合约*
@@ -26,7 +26,17 @@
 
 ---
 
-## 界面预览
+## 界面预览与 30 秒离线体验
+
+无需任何 API Key 或交易所账户，一条命令即可体验完整赛博看盘终端与内置经验卡库：
+
+```bash
+pip install -e .
+self-evolving-trader --demo     # 或 ./start_trader.sh --demo
+# 访问 http://127.0.0.1:8777/（离线演示看板）或 http://127.0.0.1:8777/replay/（内置 3 局经典回放）
+```
+
+> **在线交互式回放（GitHub Pages）**：仓库已内置 `.github/workflows/pages.yml` 与 3 局典型 Al Brooks 样例回放，在仓库 Settings → Pages 开启 GitHub Actions 后即可直接在线访问 `https://toklove.github.io/SelfEvolvingTrader/`。
 
 <p align="center">
   <img src="docs/01_dashboard.png" alt="主看盘界面：多市场监控、K线与成交量分布、AI 实时流式分析" width="100%" />
@@ -189,9 +199,12 @@ trader-backtest --symbol BTCUSDT --interval 15m --episodes 20 --decider dummy \
 trader-backtest --symbol BTCUSDT --interval 15m --episodes 20 --decider ai \
   --split train --mode balanced --workers 4 --evolve --sync-viz
 
-# 4. 严格样本外测试期（test 切分强制禁止写卡防泄漏）做“有卡 vs 无卡”消融对比
-trader-backtest --symbol BTCUSDT --interval 15m --episodes 15 --decider ai --split test --seed 42
-trader-backtest --symbol BTCUSDT --interval 15m --episodes 15 --decider ai --split test --seed 42 --no-cards
+# 4. 自动化样本外消融评测（有卡 vs 无卡），一键输出 Markdown 对比表 + 暗黑 SVG 权益曲线
+trader-benchmark --symbol BTCUSDT --interval 15m --episodes 15 --decider ai \
+  --split test --seed 42 --auto-fetch --out-dir benchmark_out
+
+# 或聚合多组已保存的回测/多模型目录，一键生成横向对比表与权益曲线
+trader-benchmark --compare "无卡基线=./runs/base" "进化有卡=./runs/evolved" --out-dir benchmark_out
 
 # 5. 生成完整绩效、成本拆解、三重障碍体检与经验卡库统计报告
 trader-report --live
@@ -237,23 +250,25 @@ docker compose up -d --build
 │   ├── cards.py             # 经验卡抽卡、相似度检索、AI 压缩、屏蔽与快照 Diff
 │   ├── fetch_binance.py     # 币安公开历史 K 线分页拉取器（含进度条）
 │   ├── runner.py            # 多线程并发回测与按缺口定向采样训练器
+│   ├── benchmark.py         # 样本外自动消融评测与多模型 Markdown/SVG 权益曲线生成器
 │   └── report.py            # 量化绩效、成本拆解、三重障碍体检与经验卡报告
 ├── microstructure/          # 币安 WebSocket L2 盘口、逐笔成交、Volume Profile、期权与防未来函数回放
 ├── web/                     # FastAPI 服务、LiveEngine、多市场管理器、执行器、通知器与前端页面
-│   ├── server.py            # FastAPI 入口（lifespan 生命周期管理）
+│   ├── server.py            # FastAPI 入口（lifespan 生命周期管理 + --demo 离线体验模式）
+│   ├── demo.py              # 离线免 API Key 演示引擎（多市场模拟行情、SSE 推理流与示例经验卡）
 │   ├── live.py              # 实时推演引擎、盘中结算、断点恢复与 SSE 流
 │   ├── markets.py           # 多市场同时监控管理器（最多 12 路）
 │   ├── binance_exec.py      # 币安 U 本位合约 Testnet / Live 签名执行与风控护栏
 │   ├── trainer.py           # Web 后台并发训练与实时双进度条管理器
 │   ├── notify.py            # 多通道通知器（Telegram / Discord / 企业微信 / 通用 Webhook）
 │   ├── card_browser.py      # 经验卡充能进度统计与多维筛选
-│   └── static/              # 原生 HTML / CSS / JS 暗黑赛博终端界面（零构建依赖）
-├── viz/                     # 历史回测局可视化回放器（挂载在 /replay/）
+│   └── static/              # 原生 HTML / CSS / JS 暗黑赛博终端界面（中英双语，零构建依赖）
+├── viz/                     # 历史回测局双语可视化回放器（/replay/，内置 3 局示范样本）
 ├── knowledge/
 │   ├── seed_en/             # 英文版 Al Brooks 价格行为与五大市场周期参考资料（8 份）
 │   ├── seed/                # 中文版 Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
 │   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，中英互通，默认 gitignore）
-├── tests/                   # 单元测试套件（147 tests）
+├── tests/                   # 单元测试套件（150 tests）
 ├── Dockerfile               # 容器构建文件
 └── docker-compose.yml       # Docker Compose 一键编排
 ```

@@ -34,9 +34,26 @@ HOST = os.environ.get("TRADER_HOST", "127.0.0.1").strip() or "127.0.0.1"
 PORT = int(os.environ.get("TRADER_PORT", "8777"))
 RUN_ID = uuid4().hex
 
+DEMO_MODE = C._env_flag("TRADER_DEMO", False)
+demo_engine = None
 manager = None
 engine = None
-if C.MULTI_MARKET_ENABLED:
+
+
+def enable_demo_mode():
+    """Switch the FastAPI app into zero-API-key offline demo mode."""
+    global DEMO_MODE, demo_engine, manager, engine
+    from web.demo import DemoEngine
+    DEMO_MODE = True
+    demo_engine = DemoEngine()
+    manager = None
+    engine = None
+    return demo_engine
+
+
+if DEMO_MODE:
+    enable_demo_mode()
+elif C.MULTI_MARKET_ENABLED:
     from web.markets import MarketManager
     manager = MarketManager()
 else:
@@ -46,38 +63,60 @@ else:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    target = manager or engine
-    threading.Thread(target=target.start, daemon=True).start()
+    target = demo_engine or manager or engine
+    if target is not None:
+        threading.Thread(target=target.start, daemon=True).start()
     try:
         yield
     finally:
         TRAINER.stop()
-        target.stop()
+        if target is not None:
+            target.stop()
 
 
 app = FastAPI(title="Self-Evolving Trader Live", lifespan=_lifespan)
 
 
-if manager is not None:
-    @app.get('/api/markets')
-    def api_markets():
+@app.get('/api/markets')
+def api_markets():
+    if demo_engine is not None:
+        return demo_engine.list_markets()
+    if manager is not None:
         return manager.list_markets()
+    return JSONResponse({"error": "Multi-market mode is disabled"}, status_code=404)
 
-    @app.post('/api/markets')
-    async def api_add_markets(req: Request):
+
+@app.post('/api/markets')
+async def api_add_markets(req: Request):
+    if demo_engine is not None:
+        return JSONResponse({"ok": False, "error": "Demo mode uses fixed sample markets"}, status_code=400)
+    if manager is not None:
         return await run_in_threadpool(manager.add, await req.json())
+    return JSONResponse({"ok": False, "error": "Multi-market mode is disabled"}, status_code=404)
 
-    @app.post('/api/markets/{market_id}/select')
-    def api_select_market(market_id: str):
+
+@app.post('/api/markets/{market_id}/select')
+def api_select_market(market_id: str):
+    if demo_engine is not None:
+        return demo_engine.select(market_id)
+    if manager is not None:
         return manager.select(market_id)
+    return JSONResponse({"ok": False, "error": "Multi-market mode is disabled"}, status_code=404)
 
-    @app.delete('/api/markets/{market_id}')
-    def api_remove_market(market_id: str):
+
+@app.delete('/api/markets/{market_id}')
+def api_remove_market(market_id: str):
+    if demo_engine is not None:
+        return JSONResponse({"ok": False, "error": "Demo mode uses fixed sample markets"}, status_code=400)
+    if manager is not None:
         return manager.remove(market_id)
+    return JSONResponse({"ok": False, "error": "Multi-market mode is disabled"}, status_code=404)
 
 
 def _read(method, *args):
-    if manager is not None:
+    if demo_engine is not None:
+        data = getattr(demo_engine, method)(*args)
+    elif manager is not None:
         data = manager.read(method, *args)
     else:
         data = getattr(engine, method)(*args)
@@ -115,6 +154,8 @@ def api_trace():
 
 @app.post("/api/toggle")
 def api_toggle(req: Request):
+    if demo_engine is not None:
+        return JSONResponse({"paused": demo_engine.toggle_pause()})
     if manager is not None:
         return JSONResponse(manager.toggle(req.headers.get('x-market-id')))
     return JSONResponse({"paused": engine.toggle_pause()})
@@ -123,6 +164,8 @@ def api_toggle(req: Request):
 @app.post("/api/switch")
 async def api_switch(req: Request):
     body = await req.json()
+    if demo_engine is not None:
+        return JSONResponse({"ok": True, "config": demo_engine.get_config()})
     if manager is not None:
         return await run_in_threadpool(manager.set_config, body, req.headers.get('x-market-id'), switch_only=True)
     return JSONResponse(engine.request_switch(body.get("symbol"), body.get("interval"), body.get("source")))
@@ -136,6 +179,8 @@ def api_config():
 @app.post("/api/config")
 async def api_set_config(req: Request):
     body = await req.json()
+    if demo_engine is not None:
+        return JSONResponse(demo_engine.set_config(body))
     if manager is not None:
         return await run_in_threadpool(manager.set_config, body, req.headers.get('x-market-id'))
     result = engine.set_config(body)
@@ -158,6 +203,11 @@ def api_experience_cards(
         return JSONResponse({"error": "无效的经验卡来源或市场周期"}, status_code=400)
     if polarity not in ("all", "win", "loss", "neutral") or status not in ("all", "active", "disabled"):
         return JSONResponse({"error": "无效的筛选条件"}, status_code=400)
+    if demo_engine is not None:
+        return JSONResponse(
+            demo_engine.browse_cards(cycle, page, polarity=polarity, status=status, q=q),
+            headers={"Cache-Control": "no-store"},
+        )
     return JSONResponse(
         browse_cards(source, cycle, page, polarity=polarity, symbol=symbol, q=q, status=status),
         headers={"Cache-Control": "no-store"},
@@ -204,7 +254,7 @@ async def api_toggle_card(cycle: str, card_id: str, req: Request):
     except Exception:
         body = {}
     disabled = bool(body.get("disabled", True))
-    ok = CARDS.set_card_disabled(cycle, card_id, disabled)
+    ok = demo_engine.toggle_card(cycle, card_id, disabled) if demo_engine is not None else CARDS.set_card_disabled(cycle, card_id, disabled)
     if not ok:
         return JSONResponse({"ok": False, "error": "未找到该经验卡"}, status_code=404)
     return JSONResponse({"ok": True, "cycle": cycle, "card_id": card_id, "disabled": disabled})
@@ -214,7 +264,7 @@ async def api_toggle_card(cycle: str, card_id: str, req: Request):
 def api_delete_card(cycle: str, card_id: str):
     if cycle not in CYCLES:
         return JSONResponse({"ok": False, "error": "无效的市场周期"}, status_code=400)
-    deleted = CARDS.delete_card(cycle, card_id)
+    deleted = demo_engine.delete_card(cycle, card_id) if demo_engine is not None else CARDS.delete_card(cycle, card_id)
     if not deleted:
         return JSONResponse({"ok": False, "error": "未找到该经验卡"}, status_code=404)
     return JSONResponse({"ok": True, "cycle": cycle, "card_id": card_id})
@@ -272,6 +322,8 @@ async def api_notify_test(req: Request):
 
 @app.get("/api/exec/status")
 async def api_exec_status(symbol: str = ""):
+    if demo_engine is not None:
+        return JSONResponse(demo_engine.exec_status(), headers={"Cache-Control": "no-store"})
     sym = symbol.strip().upper()
     if not sym:
         target = manager.selected()[1] if manager is not None else engine
@@ -320,7 +372,8 @@ async def api_exec_emergency_close(req: Request):
 @app.get("/api/stream")
 def api_stream():
     """AI 实时分析：SSE 流式推送（思考 + 正文增量）。"""
-    return StreamingResponse((manager or engine).stream_events(), media_type="text/event-stream",
+    target = demo_engine or manager or engine
+    return StreamingResponse(target.stream_events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -334,7 +387,11 @@ def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Self-Evolving Trader Live Server")
     parser.add_argument("--host", default=HOST, help=f"监听地址（默认 {HOST}）")
     parser.add_argument("--port", type=int, default=PORT, help=f"监听端口（默认 {PORT}）")
+    parser.add_argument("--demo", action="store_true",
+                        help="Offline zero-API-key demo mode with synthetic multi-market data & sample cards")
     args = parser.parse_args(argv)
+    if args.demo and demo_engine is None:
+        enable_demo_mode()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

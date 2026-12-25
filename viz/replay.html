@@ -175,9 +175,19 @@ $('langPill').addEventListener('click', e => {
 });
 applyLang();
 
-fetch('index.json').then(r=>r.ok?r.json():null).then(list=>{
-  if(!list)return; const sel=$('epsel');
+// Load index.json (local backtests) or fall back to built-in demo_index.json
+fetch('index.json').then(r=>r.ok?r.json():null).catch(()=>null).then(list=>{
+  if(list && list.length) return list;
+  return fetch('demo_index.json').then(r=>r.ok?r.json():null).catch(()=>null);
+}).then(list=>{
+  if(!list || !list.length) return;
+  const sel=$('epsel');
   list.forEach(name=>{const o=document.createElement('option');o.value=name;o.textContent=name.replace('.json','');sel.appendChild(o);});
+  const q=new URLSearchParams(location.search);
+  if(!q.get('ep') && !EP){
+    sel.value=list[0];
+    fetch(list[0]).then(r=>r.ok?r.json():null).then(j=>{if(j)load(j);}).catch(()=>{});
+  }
 }).catch(()=>{});
 $('epsel').addEventListener('change',e=>{ const n=e.target.value; if(!n)return;
   fetch(n).then(r=>r.json()).then(load).catch(err=>alert(L().loadErr+err)); });

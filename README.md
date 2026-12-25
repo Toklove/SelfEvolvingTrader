@@ -12,7 +12,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-configure-an-openai-compatible-llm-endpoint)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#binance-futures-testnet-and-live-execution)
-[![Tests](https://img.shields.io/badge/Tests-147%20Passed-2ee6b6)](#running-tests)
+[![Tests](https://img.shields.io/badge/Tests-150%20Passed-2ee6b6)](#running-tests)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 *Standard OpenAI-Compatible API · Zero Hidden Routing · Strict Look-Ahead Bias Prevention · Paper / Binance Testnet / Live Futures*
@@ -26,7 +26,25 @@
 
 ---
 
-## Interface Preview
+## Interface Preview & 30-Second Offline Demo
+
+Try the full cyber-glass terminal **with zero API keys or exchange accounts** in 10 seconds:
+
+```bash
+pip install -e .
+self-evolving-trader --demo     # or ./start_trader.sh --demo
+# Open http://127.0.0.1:8777/ (live demo) or http://127.0.0.1:8777/replay/ (3 built-in sample episodes)
+```
+
+> **Interactive Episode Replay (GitHub Pages)**: Once GitHub Pages (Actions) is enabled on this repo, the pre-built Al Brooks episode replays (`viz/`) are published automatically at `https://toklove.github.io/SelfEvolvingTrader/`.
+
+<p align="center">
+  <img src="docs/en/demo_preview.gif" alt="Animated Walkthrough: Live Dashboard → Position → 5-Regime Experience Cards → Binance Futures Execution & Rules" width="100%" />
+</p>
+<p align="center"><sub>▲ Animated Walkthrough: Multi-market monitor, EMA20 / S&R zones / Volume Profile (POC), CVD sub-chart, Position PnL, 5-regime Experience Card charge bars, and Binance Futures Testnet/Live controls</sub></p>
+
+<details>
+<summary>View Static High-Resolution Screenshots (Dashboard / Cards / Exec / Position)</summary>
 
 <p align="center">
   <img src="docs/en/01_dashboard.png" alt="Main Dashboard: Multi-market monitor, candlesticks with Volume Profile, and real-time streaming AI analysis" width="100%" />
@@ -46,11 +64,10 @@
   </tr>
 </table>
 
-<details>
-<summary>View More: Active Position & Pending Order Management</summary>
 <p align="center">
   <img src="docs/en/02_position.png" alt="Position and simulated order management view" width="95%" />
 </p>
+
 </details>
 
 ---
@@ -189,9 +206,13 @@ trader-backtest --symbol BTCUSDT --interval 15m --episodes 20 --decider dummy \
 trader-backtest --symbol BTCUSDT --interval 15m --episodes 20 --decider ai \
   --split train --mode balanced --workers 4 --evolve --sync-viz
 
-# 4. Strict out-of-sample test split (card writes disabled to prevent leakage) for Cards vs. No-Cards ablation
-trader-backtest --symbol BTCUSDT --interval 15m --episodes 15 --decider ai --split test --seed 42
-trader-backtest --symbol BTCUSDT --interval 15m --episodes 15 --decider ai --split test --seed 42 --no-cards
+# 4. Automated out-of-sample A/B ablation (No Cards vs. Evolved) -> generates Markdown table + SVG equity curve
+trader-benchmark --symbol BTCUSDT --interval 15m --episodes 15 --decider ai \
+  --split test --seed 42 --auto-fetch --out-dir benchmark_out
+
+# Or compare multiple saved model/variant runs into one Markdown table + SVG chart
+trader-benchmark --compare "GPT-4o-mini (No Cards)=./runs/base" \
+  "GPT-4o-mini (Evolved)=./runs/evolved" --out-dir benchmark_out
 
 # 5. Generate full performance, cost breakdown, Triple-Barrier diagnostics, and card library report
 trader-report --live
@@ -237,23 +258,25 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   ├── cards.py             # Experience card sampling, similarity retrieval, AI curation, mute & snapshot diff
 │   ├── fetch_binance.py     # Paginated public Binance historical kline fetcher with progress bar
 │   ├── runner.py            # Multi-threaded backtester & deficit-targeted regime trainer
+│   ├── benchmark.py         # Automated out-of-sample A/B ablation & multi-model SVG chart generator
 │   └── report.py            # Performance metrics, cost attribution, Triple-Barrier checks & card analytics
 ├── microstructure/          # Binance WS L2 order book, trade flow, Volume Profile, options & anti-look-ahead replay
 ├── web/                     # FastAPI server, LiveEngine, multi-market manager, executor, notifiers & frontend
-│   ├── server.py            # FastAPI entrypoint (lifespan lifecycle management)
+│   ├── server.py            # FastAPI entrypoint (lifespan lifecycle management + --demo mode)
+│   ├── demo.py              # Offline zero-API-key synthetic multi-market demo backend
 │   ├── live.py              # Real-time inference engine, intrabar settlement, checkpoint recovery & SSE stream
 │   ├── markets.py           # Concurrent multi-market manager (up to 12 feeds)
 │   ├── binance_exec.py      # Signed Binance USDT-M Futures Testnet / Live executor & risk guardrails
 │   ├── trainer.py           # Background concurrent web trainer with live dual progress bars
 │   ├── notify.py            # Multi-channel notifier (Feishu / Telegram / Discord / WeCom / Webhook)
 │   ├── card_browser.py      # Card charge progress stats & multi-dimensional filtering
-│   └── static/              # Vanilla HTML / CSS / JS cyber-glass dark terminal UI (zero build step)
-├── viz/                     # Interactive historical episode replayer (mounted at /replay/)
+│   └── static/              # Vanilla HTML / CSS / JS cyber-glass dark terminal UI (EN/ZH i18n, zero build step)
+├── viz/                     # Interactive bilingual episode replayer (/replay/) + 3 built-in sample episodes
 ├── knowledge/
 │   ├── seed_en/             # English Al Brooks Price Action & 5-regime reference guides (8 seed files)
 │   ├── seed/                # Chinese Al Brooks Price Action & 5-regime reference guides (8 seed files)
 │   └── cards/               # Evolved Experience Cards (per-regime JSONL, shared across EN/ZH, gitignored)
-├── tests/                   # Unit test suite (147 tests)
+├── tests/                   # Unit test suite (150 tests)
 ├── Dockerfile               # Container build definition
 └── docker-compose.yml       # One-command Docker Compose orchestration
 ```
