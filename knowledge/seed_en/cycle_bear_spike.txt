@@ -1,0 +1,62 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+Regime: Bear Spike (Strong Bear Breakout)
+Scope: Primary timeframe bar-by-bar long/short decisions around key support/resistance zones.
+Key terms: spike = rapid breakout leg; trend bar = large body with small tails closing near its extreme; follow-through = continuation bar immediately after breakout; climax = exhaustive sell-off leading to bounce/reversal; measured move (MM) = second-leg projection equal to the first leg; always in = dominant directional bias.
+
+1. Definition
+A Bear Spike is a series of strong bear trend bars covering significant downside distance in very few bars. It typically initiates a breakdown through prior lows, EMA20, or a trading-range floor, creating open gaps that trap longs and prevent them from exiting at breakeven. Spike phases are the rare periods where directional probability clearly exceeds 50% (usually only once or twice per session).
+
+2. Recognition Signals
+1. Consecutive large bear trend bars with minimal upper/lower tails (urgent selling).
+2. Minimal body overlap between adjacent bars; highs often reach only the prior close or 1 tick above.
+3. Body gaps where a bar opens below the prior close.
+4. Bars closing at their exact low or within 1 tick of the low.
+5. Often lasts 5–10 bars with bounces lasting no more than 1 bar.
+6. Breaks cleanly through multiple support levels (EMA20, prior swing lows, trend lines) by wide margins.
+7. Strong breakdown bars (and optionally high relative volume) raise follow-through and measured-move odds.
+8. Sense of urgency: traders waiting for a bounce never get one while price grinds lower.
+9. Micro gaps: the high of bar N+1 stays at or below the low of bar N-1.
+10. Counter-trend bull attempts get zero follow-through and turn into tiny bear flags.
+11. First bounce typically arrives after 3+ breakdown bars, lasts only 1–2 bars, and stays well below the breakdown point.
+12. Closes below many prior bars' lows and closes (stronger than mere wick breaks).
+
+3. Typical Transitions & Ending Signals
+- Spike → Bear Channel: Most common transition ("Spike and Channel" bear trend). Bounces gradually deepen as downside momentum moderates.
+- Spike → Trading Range: If a 1–2 bar bounce leads into sideways overlapping bars, forming a Spike & Tight Trading Range that can break either way.
+- Ending Signal: The first "pause bar" (doji, big upper tail, or bull body) marks that the pure spike ended on the prior bar.
+- Sell Climax: Consecutive oversized bear bars going too far too fast, or shrinking bodies after extended acceleration, often lead to a two-legged bounce lasting at least ~10 bars.
+- Channel-line overshoot: Rare acceleration below a post-spike bear channel usually fails and reverses upward within ~5 bars.
+
+4. Tactical Approach
+Strongly favor With-Trend (Short):
+- Stop Orders (`place_stop`): Place a sell stop 1 tick below the breakdown level or a strong bear signal bar closing near its low, ensuring momentum is moving in your favor on fill. Place structural stop-loss beyond the opposite side of the breakdown/signal bar.
+- Limit Orders (`place_limit`): Bounces are rare in a true spike; limit orders placed at the prior close often go unfilled, forcing hesitation or chasing. Prefer stop entries unless a clear shallow bounce structure exists.
+- Targets: Project Measured Moves (MM) — first leg from spike open to spike close (or spike high to spike low), projected downward from the breakdown/spike close, or midpoint-gap MM between the breakdown point and first bounce high.
+- Counter-Trend Longs: ~80% of reversal attempts fail. Wait for bounces to turn into bear flags to sell; only consider longs after reaching a major MM target with a strong reversal signal and clear follow-through.
+
+5. Common Traps & Failure Modes
+1. Failed Breakdown: Immediate stall with a doji or small bar followed by swift return above the breakdown point, letting trapped longs escape at breakeven.
+2. Largest trend bar appearing counter-trend inside a sell-off, tricking traders into buying bottoms early.
+3. Chasing an exhaustive Sell Climax right before a deep 2-legged relief bounce.
+4. Covering strong trend shorts prematurely out of fear of minor bounces.
+5. Adding to losing counter-trend longs against a real breakdown.
+6. Bounce retracing ≥75% of the spike: odds of revisiting the low drop sharply; treat as a potential new bull leg rather than a simple bear-flag bounce.
+
+6. Bar-by-Bar Questions
+1. Is the latest bar still a strong bear trend bar closing near its low?
+2. Has the first pause bar appeared (doji / long upper tail / bull body)?
+3. Are micro gaps and low overlap still intact, or are bars starting to overlap sideways?
+4. How much room remains to the Measured Move target? Is reward-to-risk still favorable?
+5. If bouncing, is it shallow (with-trend short opportunity) or reclaiming the breakdown point?
+6. Is Always-In still clearly short, or are consecutive sell climaxes signaling exhaustion?
+
+7. Reference Figures from Brooks
+- Trend continuation odds during a strong spike can reach ~70%+ (rare, ~1–2 times per session).
+- General breakouts/reversals: ~80% of breakout attempts inside ranges fail; ~80% of reversal attempts fail.
+- Strong trading-range breakdown reaching its Measured Move target: ~60% probability.
+- Spikes typically last 5–10 bars; first bounce arrives after 3+ bars and lasts 1–2 bars.
+- Retracement ≥75% sharply reduces odds of retesting the low.
+
+Sources
+- Al Brooks, Trading Price Action Trends, Trading Price Action Trading Ranges (Ch. 7–8 Measured Moves, Fig. 7.4), Trading Price Action Reversals (Ch. 4 Climactic Reversals), Reading Price Charts Bar by Bar.

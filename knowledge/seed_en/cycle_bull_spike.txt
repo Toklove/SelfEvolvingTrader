@@ -1,0 +1,62 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+Regime: Bull Spike (Strong Bull Breakout)
+Scope: Primary timeframe bar-by-bar long/short decisions around key support/resistance zones.
+Key terms: spike = rapid breakout leg; trend bar = large body with small tails closing near its extreme; follow-through = continuation bar immediately after breakout; climax = exhaustive acceleration leading to pullback/reversal; measured move (MM) = second-leg projection equal to the first leg; always in = dominant directional bias.
+
+1. Definition
+A Bull Spike is a series of strong bull trend bars covering significant distance in very few bars. It typically initiates an upside breakout through prior highs, EMA20, or a trading-range ceiling, leaving open gaps that trap shorts and prevent them from exiting at breakeven. Spike phases are the rare periods where directional probability clearly exceeds 50% (usually only once or twice per session).
+
+2. Recognition Signals
+1. Consecutive large bull trend bars with minimal upper/lower tails (urgent buying).
+2. Minimal body overlap between adjacent bars; lows often touch only the prior close or 1 tick below.
+3. Body gaps where a bar opens above the prior close.
+4. Bars closing at their exact high or within 1 tick of the high.
+5. Often lasts 5–10 bars with pullbacks lasting no more than 1 bar.
+6. Breaks cleanly through multiple resistance levels (EMA20, prior swing highs, trend lines) by wide margins.
+7. Strong breakout bars (and optionally high relative volume) raise follow-through and measured-move odds.
+8. Sense of urgency: traders waiting for a pullback never get one while price grinds higher.
+9. Micro gaps: the low of bar N+1 stays at or above the high of bar N-1.
+10. Counter-trend bear attempts get zero follow-through and turn into tiny bull flags.
+11. First pullback typically arrives after 3+ breakout bars, lasts only 1–2 bars, and stays well above the breakout point.
+12. Closes above many prior bars' highs and closes (stronger than mere wick breaks).
+
+3. Typical Transitions & Ending Signals
+- Spike → Bull Channel: Most common transition ("Spike and Channel" bull trend). Pullbacks gradually deepen as momentum moderates.
+- Spike → Trading Range: If a 1–2 bar reversal leads into sideways overlapping bars, forming a Spike & Tight Trading Range that can eventually break either way.
+- Ending Signal: The first "pause bar" (doji, big lower tail, or bear body) marks that the pure spike ended on the prior bar.
+- Buy Climax: Consecutive oversized bull bars going too far too fast, or shrinking bodies after extended acceleration, often lead to a two-legged pullback lasting at least ~10 bars.
+- Channel-line overshoot: Rare acceleration above a post-spike bull channel usually fails and reverses within ~5 bars.
+
+4. Tactical Approach
+Strongly favor With-Trend (Long):
+- Stop Orders (`place_stop`): Place a buy stop 1 tick above the breakout level or a strong bull signal bar closing near its high, ensuring momentum is moving in your favor on fill. Place structural stop-loss beyond the opposite side of the breakout/signal bar.
+- Limit Orders (`place_limit`): Pullbacks are rare in a true spike; limit orders placed at the prior close often go unfilled, forcing hesitation or chasing. Use stop entries unless a clear shallow pullback structure exists.
+- Targets: Project Measured Moves (MM) — first leg from spike open to spike close (or spike low to spike high), projected upward from the breakout/spike close, or midpoint-gap MM between the breakout point and first pullback low.
+- Counter-Trend Shorts: Brooks does not impose a blanket ban, but ~80% of reversal attempts fail. Wait for counter-trend attempts to turn into bull flags to buy; only consider shorts after reaching a major MM target with a strong reversal signal and clear follow-through.
+
+5. Common Traps & Failure Modes
+1. Failed Breakout: Immediate stall with a doji or small bar followed by swift return below the breakout point, letting trapped shorts escape at breakeven.
+2. Largest trend bar appearing counter-trend inside a rally, tricking traders into shorting early.
+3. Chasing an exhaustive Buy Climax right before a deep 2-legged pullback.
+4. Exiting strong trend longs prematurely out of fear of small pullbacks.
+5. Adding to losing counter-trend shorts against a real breakout.
+6. Pullback retracing ≥75% of the spike: odds of revisiting the high drop sharply; treat as a potential new bear leg rather than a healthy pullback.
+
+6. Bar-by-Bar Questions
+1. Is the latest bar still a strong bull trend bar closing near its high?
+2. Has the first pause bar appeared (doji / long tail / bear body)?
+3. Are micro gaps and low overlap still intact, or are bars starting to overlap sideways?
+4. How much room remains to the Measured Move target? Is reward-to-risk still favorable?
+5. If pulling back, is it shallow (with-trend buy opportunity) or breaking back below the breakout point?
+6. Is Always-In still clearly long, or are consecutive buy climaxes signaling exhaustion?
+
+7. Reference Figures from Brooks
+- Trend continuation odds during a strong spike can reach ~70%+ (rare, ~1–2 times per session).
+- General breakouts/reversals: ~80% of breakout attempts inside ranges fail; ~80% of reversal attempts fail.
+- Strong trading-range breakout reaching its Measured Move target: ~60% probability.
+- Spikes typically last 5–10 bars; first pullback arrives after 3+ bars and lasts 1–2 bars.
+- Retracement ≥75% sharply reduces odds of retesting the extreme.
+
+Sources
+- Al Brooks, Trading Price Action Trends, Trading Price Action Trading Ranges (Ch. 7–8 Measured Moves), Trading Price Action Reversals (Ch. 4 Climactic Reversals), Reading Price Charts Bar by Bar.

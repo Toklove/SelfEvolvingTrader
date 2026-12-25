@@ -12,7 +12,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-配置-openai-兼容模型接口)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#币安合约测试网与实盘执行)
-[![Tests](https://img.shields.io/badge/Tests-138%20Passed-2ee6b6)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-147%20Passed-2ee6b6)](#运行测试)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 *纯标准 OpenAI 兼容接口 · 零隐藏路由 · 严格防未来函数 · 支持模拟盘 / 币安测试网 / 币安实盘合约*
@@ -74,7 +74,7 @@
 - **每日 Token / 费用预算熔断**：实时统计今日 Token 与估算美元花费，超限自动熔断暂停调用。
 
 ### 4. 完整实战看盘、多市场与实盘执行
-- **暗黑玻璃赛博终端 UI**：Lightweight Charts 主副图 + 挂单热力图/成交量分布叠加 + SSE 实时流式展示 AI 思考过程 + 历史局回放器（`/replay/`）。
+- **暗黑玻璃赛博终端 UI（中英双语切换）**：Lightweight Charts 主副图 + 挂单热力图/成交量分布叠加 + 顶栏一键 `EN / 中文` 切换 + SSE 实时流式展示 AI 思考过程 + 双语历史局回放器（`/replay/`）。
 - **多市场同时监控（最多 12 路）**：设置 `MULTI_MARKET_ENABLED=1` 即可同时盯盘多个币种与周期，各路独立推演与断点恢复。
 - **多通道告警通知**：支持 **飞书、Telegram Bot、Discord、企业微信、通用 HTTPS Webhook**，可按事件级别过滤（全部 / 仅成交与平仓 / 仅平仓）。
 - **币安 U 本位合约 Testnet / Live 执行器**：测试网与实盘密钥严格分离，按固定风险自动算仓并对齐交易所步长/精度，成交后自动挂 `SL(closePosition)` + `TP1 半仓` + `TP2 剩半仓`，内置日亏熔断与一键紧急全平 Kill Switch。
@@ -147,6 +147,9 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-your-key-here
 OPENAI_REASONING_EFFORT=low
+
+# 提示词与 Al Brooks 种子知识库语言：en（knowledge/seed_en）或 zh（knowledge/seed）
+PROMPT_LANG=zh
 
 # 可选：开启多市场同时监控（最多 12 路）
 MULTI_MARKET_ENABLED=0
@@ -247,9 +250,10 @@ docker compose up -d --build
 │   └── static/              # 原生 HTML / CSS / JS 暗黑赛博终端界面（零构建依赖）
 ├── viz/                     # 历史回测局可视化回放器（挂载在 /replay/）
 ├── knowledge/
-│   ├── seed/                # Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
-│   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，默认 gitignore）
-├── tests/                   # 单元测试套件（138 tests）
+│   ├── seed_en/             # 英文版 Al Brooks 价格行为与五大市场周期参考资料（8 份）
+│   ├── seed/                # 中文版 Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
+│   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，中英互通，默认 gitignore）
+├── tests/                   # 单元测试套件（147 tests）
 ├── Dockerfile               # 容器构建文件
 └── docker-compose.yml       # Docker Compose 一键编排
 ```

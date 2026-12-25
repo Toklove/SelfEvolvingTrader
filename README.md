@@ -12,7 +12,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.111%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-configure-an-openai-compatible-llm-endpoint)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#binance-futures-testnet-and-live-execution)
-[![Tests](https://img.shields.io/badge/Tests-138%20Passed-2ee6b6)](#running-tests)
+[![Tests](https://img.shields.io/badge/Tests-147%20Passed-2ee6b6)](#running-tests)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
 *Standard OpenAI-Compatible API · Zero Hidden Routing · Strict Look-Ahead Bias Prevention · Paper / Binance Testnet / Live Futures*
@@ -29,19 +29,19 @@
 ## Interface Preview
 
 <p align="center">
-  <img src="docs/01_dashboard.png" alt="Main Dashboard: Multi-market monitor, candlesticks with Volume Profile, and real-time streaming AI analysis" width="100%" />
+  <img src="docs/en/01_dashboard.png" alt="Main Dashboard: Multi-market monitor, candlesticks with Volume Profile, and real-time streaming AI analysis" width="100%" />
 </p>
-<p align="center"><sub>▲ Main Dashboard: Up to 12 concurrent markets, EMA20 / Support & Resistance zones / Volume Profile (POC) overlays, CVD sub-chart, and real-time SSE AI reasoning</sub></p>
+<p align="center"><sub>▲ Main Dashboard: Up to 12 concurrent markets, EMA20 / Support & Resistance zones / Volume Profile (POC) overlays, CVD sub-chart, EN/中文 live UI toggle, and real-time SSE AI reasoning</sub></p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/03_cards_evolution.png" alt="Five-regime Experience Card charge bars and one-click parallel backtest trainer" width="100%" /><br/>
+      <img src="docs/en/03_cards_evolution.png" alt="Five-regime Experience Card charge bars and one-click parallel backtest trainer" width="100%" /><br/>
       <sub>▲ Five-regime positive/negative Experience Card progress bars, filtering/muting/snapshot diffs, and one-click multi-threaded training</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/04_exec_and_rules.png" alt="Binance Futures Testnet/Live execution, account reconciliation, token budget circuit breaker, and risk rules" width="100%" /><br/>
-      <sub>▲ Binance USDT-M Futures Testnet / Live execution, real-time balance & position reconciliation, Kill Switch, and risk controls</sub>
+      <img src="docs/en/04_exec_and_rules.png" alt="Binance Futures Testnet/Live execution, account reconciliation, token budget circuit breaker, and risk rules" width="100%" /><br/>
+      <sub>▲ Binance USDT-M Futures Testnet / Live execution, real-time balance & position reconciliation, Kill Switch, budget breaker, and EN/ZH prompt settings</sub>
     </td>
   </tr>
 </table>
@@ -49,7 +49,7 @@
 <details>
 <summary>View More: Active Position & Pending Order Management</summary>
 <p align="center">
-  <img src="docs/02_position.png" alt="Position and simulated order management view" width="95%" />
+  <img src="docs/en/02_position.png" alt="Position and simulated order management view" width="95%" />
 </p>
 </details>
 
@@ -74,7 +74,7 @@
 - **Daily Token & USD Budget Circuit Breaker**: Tracks daily token consumption and estimated USD spend in real time, pausing LLM calls automatically once limits are reached.
 
 ### 4. Live Terminal, Multi-Market Monitoring & Real Execution
-- **Cyber-Glass Dark Terminal UI**: Lightweight Charts main & sub-panes, heatmap/Volume Profile overlays, real-time SSE streaming of AI reasoning, and an interactive historical episode replayer (`/replay/`).
+- **Cyber-Glass Dark Terminal UI (EN / 中文 Bilingual)**: Lightweight Charts main & sub-panes, heatmap/Volume Profile overlays, instant top-bar `EN / 中文` language switch (English default), real-time SSE streaming of AI reasoning, and an interactive bilingual episode replayer (`/replay/`).
 - **Multi-Market Monitoring (Up to 12 Feeds)**: Set `MULTI_MARKET_ENABLED=1` to monitor multiple symbols and timeframes concurrently, each with isolated inference state and checkpoint recovery.
 - **Multi-Channel Alerting**: Supports **Feishu (Lark), Telegram Bot, Discord, WeCom, and generic HTTPS Webhooks**, with configurable severity filters (all events / fills & closes only / closes only).
 - **Binance USDT-M Futures Testnet / Live Executor**: Strictly separates Testnet and Live API credentials, calculates position size from fixed USD risk aligned to exchange tick/step precision, automatically places `SL (closePosition)` + `TP1 (50%)` + `TP2 (50%)` protective orders on fill, and includes a daily loss breaker plus one-click Kill Switch.
@@ -147,6 +147,9 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
 OPENAI_API_KEY=sk-your-key-here
 OPENAI_REASONING_EFFORT=low
+
+# Prompt & Al Brooks seed knowledge language: en (knowledge/seed_en) or zh (knowledge/seed)
+PROMPT_LANG=en
 
 # Optional: Enable concurrent multi-market monitoring (up to 12 feeds)
 MULTI_MARKET_ENABLED=0
@@ -247,9 +250,10 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   └── static/              # Vanilla HTML / CSS / JS cyber-glass dark terminal UI (zero build step)
 ├── viz/                     # Interactive historical episode replayer (mounted at /replay/)
 ├── knowledge/
-│   ├── seed/                # Al Brooks Price Action & 5-regime reference guides (8 seed files)
-│   └── cards/               # Evolved Experience Cards (per-regime JSONL, gitignored by default)
-├── tests/                   # Unit test suite (138 tests)
+│   ├── seed_en/             # English Al Brooks Price Action & 5-regime reference guides (8 seed files)
+│   ├── seed/                # Chinese Al Brooks Price Action & 5-regime reference guides (8 seed files)
+│   └── cards/               # Evolved Experience Cards (per-regime JSONL, shared across EN/ZH, gitignored)
+├── tests/                   # Unit test suite (147 tests)
 ├── Dockerfile               # Container build definition
 └── docker-compose.yml       # One-command Docker Compose orchestration
 ```

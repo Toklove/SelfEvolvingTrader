@@ -1,0 +1,59 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+Regime: Bear Channel
+Topic: Downward-sloping price progression roughly bounded above by a falling trend line and below by a falling trend channel line, declining with recurring relief bounces. Covers tight/micro/broad channels, Low 1 / Low 2 (L1/L2) bounce entries, wedges, trend channel line overshoots, and how bear channels end.
+
+1. Definition
+A Bear Channel is a "downward-sloping trading range": sellers hold a persistent edge, pushing price to lower lows and lower highs with relief bounces between legs. It is framed by a descending trend line above the highs and a trend channel line beneath the lows. Bear channels can appear inside larger bear trends, inside trading ranges, as bull flags in bull trends, or at major top reversals. What matters most is whether highs/lows keep stepping down and counter-trend longs struggle to profit.
+
+2. Recognition Signals
+1. Falling trend line connecting two lower highs above price, with a parallel/angled trend channel line across the intervening low.
+2. Lines may be parallel, converging (falling wedge — often a bullish reversal pattern), or diverging.
+3. Channels usually become drawable once two legs down bounce, the bounce fails, and a third leg starts.
+4. Tight Bear Channel: narrow band with shallow bounces lasting only 1–3 bars — very strong bear trend.
+5. Bear Micro Channel: extreme form of tight channel where almost every bar's high stays at or below the prior bar's high for 10+ bars with virtually no bounces.
+6. Broad Bear Channel ("Stairs"): at least three large swings with lower highs and lower lows, where bounces frequently overlap prior breakdown points — active two-sided trading with a mild bear edge.
+7. Tight channels are almost purely one-sided (sell only); broad channels have active two-sided trading.
+8. On a higher timeframe, a tight/micro bear channel often appears as a single bear spike, frequently followed by a wider channel ("Spike and Channel").
+9. EMA20 acts as dynamic resistance in strong channels, though trend lines/channel lines give cleaner structural signals.
+10. Steeper slope + narrower width = stronger channel.
+11. Bounces to the upper trend line attract with-trend sellers and profit-taking longs; touches of the lower channel line attract short-covering.
+12. Strong magnetic pull in tight channels: upward breaks often fail after 1–2 bars and get sold right back down.
+
+3. Transitions & Ending Signals
+- Three outcomes for any channel break: successful continuation, failed breakout climax reversal, or sideways trading range.
+- Tight/Micro → Broader Channel: the broader channel often reaches a Measured Move based on the height of the initial tight leg.
+- Falling channels act as bull flags in larger context: roughly 75% of bear channels eventually break upward into a trading range or reversal (often testing the channel origin).
+- Wedge Bottom (three pushes down with converging lines): commonly reverses upward for at least two legs.
+- Trend channel line overshoot and reversal below the channel (especially a second overshoot) is a classic bullish reversal trigger.
+- Shrinking Stairs in a broad bear channel (each new breakdown travels fewer points than the last) signals fading selling momentum and often leads to a two-legged rally breaking the trend line.
+
+4. Tactical Approach
+Favor With-Trend (Short):
+- Stop Orders (`place_stop`): In tight/strong bear channels, place sell stops 1 tick below bounce signal bars (L1 = first bar breaking below a prior bar's low during a bounce; L2 = second attempt after a brief higher low). Prefer stop entries so downside momentum confirms your direction.
+- Signal Bar: Strong bear trend bar closing near its low, or clean bear bar with upper tail at the trend line / EMA20.
+- Stop-Loss: Typically beyond the signal bar high or the bounce swing high.
+- Targets: Measured Move based on the tight spike/leg height, or prior swing lows / lower channel line in broader channels.
+- Counter-Trend Longs: Only after a clear trend-line break plus a higher low or major trend reversal setup, or a clear second overshoot-and-reversal at the lower channel line. Never fight a tight bear channel early.
+
+5. Common Traps & Failure Modes
+- Buying too early inside a bear channel: a 1–2 bar pop above a micro channel is usually short-covering that gets sold immediately.
+- Treating the first micro-channel upside break as a full reversal before seeing a higher low / breakout-pullback confirmation.
+- Selling into a late bear trap right at an exhaustive wedge bottom / shrinking stairs.
+- Assuming three pushes down guarantees reversal: without real buying pressure or a strong climax reversal bar, it is often just a wedge bear flag resuming lower.
+
+6. Bar-by-Bar Questions
+1. Where are the upper trend line and lower channel line? Is price near resistance, midline, or support?
+2. Is this a tight/micro channel (strong, shallow bounces) or a broad channel (two-sided, overlapping)?
+3. Is the closed bar an L1 or L2 bounce sell setup with a strong bear signal bar?
+4. If price popped above the trend line, is it brief short-covering (1–2 bars) or structural reversal follow-through?
+5. Did price overshoot and reverse at the lower channel line? Is it a wedge bottom or shrinking stairs?
+
+7. Reference Figures from Brooks
+- Tight channel bounces: ~1–3 bars.
+- Micro channels can run 10+ bars; micro trend lines ~2–10 bars (extending beyond ~10 bars raises odds of a tradable bounce soon).
+- Broad channel counter-breakout often targets the channel's origin (~75% eventual upside break from bear channels).
+- "Likely / probably / usually" = ≥60%; "unlikely" = ≤40%.
+
+Sources
+- Al Brooks, Trading Price Action Trends (Ch. 14 Trend Channel Lines, Ch. 15 Channels, Ch. 16 Micro Channels, Ch. 26 Stairs: Broad Channel Trend, Fig. 26.1).

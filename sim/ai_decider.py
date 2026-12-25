@@ -131,8 +131,7 @@ class AIDecider:
             return ZonePlan("震荡区间", upper, lower, reason="模型两次未返回有效区间，使用近期高低点")
 
         def _parse(dd):
-            cyc = dd.get("cycle", "震荡区间")
-            cyc = cyc if cyc in C.CYCLES else "震荡区间"
+            cyc = C.normalize_cycle(dd.get("cycle")) or "震荡区间"
             up, lo = float(dd.get("upper")), float(dd.get("lower"))
             if up < lo:
                 up, lo = lo, up
@@ -142,17 +141,26 @@ class AIDecider:
 
         # 区间宽度 < TP1 最小 ATR -> 打回让 AI 重画区间（最多 MAX_TP1_RETRY 次）。
         # AI 主动跳过的不校验宽度（它已选择不做）。
+        is_en = C.get_prompt_lang() == "en"
         if skip == 0 and atr > 0:
             for _ in range(C.MAX_TP1_RETRY):
                 if (upper - lower) >= min_width:
                     break
                 width_pts = upper - lower
-                extra_user = (extra_user +
-                    f"\n\n【重画区间】你上次给的区间只有 {width_pts:.2f} 点宽"
-                    f"（阻力 {upper:.2f} - 支撑 {lower:.2f}），太窄。规则要求支撑与阻力的距离"
-                    f"至少 {min_width:.2f} 点（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}），"
-                    f"否则 TP1 放到对侧也到不了最小盈利。请重新给出更宽的支撑阻力；"
-                    f"若这段确实没有足够宽的结构，就判为铁丝网、给 skip 跳过。只输出 JSON。")
+                if is_en:
+                    extra_user = (extra_user +
+                        f"\n\n[Redraw Zone] Your previous zone was only {width_pts:.2f} points wide "
+                        f"(upper {upper:.2f} - lower {lower:.2f}), which is too narrow. "
+                        f"Resistance minus support must be at least {min_width:.2f} points "
+                        f"({C.MIN_TP1_ATR} ATR, current ATR≈{atr:.2f}) so TP1 can reach the minimum target. "
+                        f"Provide wider structural levels, or set skip > 0 if this is barbwire/chop. Output JSON only.")
+                else:
+                    extra_user = (extra_user +
+                        f"\n\n【重画区间】你上次给的区间只有 {width_pts:.2f} 点宽"
+                        f"（阻力 {upper:.2f} - 支撑 {lower:.2f}），太窄。规则要求支撑与阻力的距离"
+                        f"至少 {min_width:.2f} 点（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}），"
+                        f"否则 TP1 放到对侧也到不了最小盈利。请重新给出更宽的支撑阻力；"
+                        f"若这段确实没有足够宽的结构，就判为铁丝网、给 skip 跳过。只输出 JSON。")
                 d2, raw2 = self._ask_json(system, extra_user, self.mtp, "plan")
                 if d2 is None:
                     break
@@ -166,8 +174,12 @@ class AIDecider:
             if skip == 0 and (upper - lower) < min_width:
                 skip = C.SKIP_MIN
                 d = dict(d)
-                d["reason"] = (f"区间仅 {upper - lower:.2f} 点宽，"
-                               f"不足 {min_width:.2f} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过")
+                d["reason"] = (
+                    f"Zone width {upper - lower:.2f} < {min_width:.2f} ({C.MIN_TP1_ATR} ATR); skipped as barbwire"
+                    if is_en else
+                    f"区间仅 {upper - lower:.2f} 点宽，"
+                    f"不足 {min_width:.2f} 点({C.MIN_TP1_ATR} ATR)，按铁丝网跳过"
+                )
 
         self.last_cycle = cycle
         self.last_zone = {"upper": upper, "lower": lower}
@@ -205,8 +217,13 @@ class AIDecider:
         # 把"至少多少点"直接写进提示词，AI 不用自己估 ATR。
         inc_flow = self._include_flow()
         extra_text = self._extra(mode)
+        is_en = C.get_prompt_lang() == "en"
         if self.market_context:
-            flow_note = "在决策JSON中增加 flow_effect 字符串，简述市场证据如何影响本次动作；没有影响写 none。"
+            flow_note = (
+                "Include a `flow_effect` string in the decision JSON briefly explaining how microstructure evidence influenced this action (or 'none')."
+                if is_en else
+                "在决策JSON中增加 flow_effect 字符串，简述市场证据如何影响本次动作；没有影响写 none。"
+            )
             extra_text = f"{extra_text}\n{flow_note}" if extra_text else flow_note
         dec_kw = {"min_tp1_pts": min_tp1_pts, "atr": atr, "extra": extra_text}
         if "include_flow" in inspect.signature(P.build_decide_prompt).parameters:
@@ -236,16 +253,26 @@ class AIDecider:
                 if not need_retry_tp1 and not need_retry_rr:
                     break
                 if need_retry_tp1:
-                    extra_user = (extra_user +
+                    extra_user = (extra_user + (
+                        f"\n\n[Pick Farther TP1] Your TP1={tp1} is only {tp1_pts:.2f} points from entry. "
+                        f"TP1 must be at least {min_tp1_pts:.2f} points ({C.MIN_TP1_ATR} ATR, current ATR≈{atr:.2f}). "
+                        f"Choose a farther structural target or switch to hold. Output JSON only."
+                        if is_en else
                         f"\n\n【重挑 TP1】你上次给的 TP1={tp1}，离入场只有 {tp1_pts:.2f} 点，"
                         f"不够。规则要求 TP1 距入场至少 {min_tp1_pts:.2f} 点"
                         f"（={C.MIN_TP1_ATR} 个 ATR，当前 ATR≈{atr:.2f}）。"
-                        f"请把 TP1 放到更远的结构目标或改选 hold 重做这次决策，只输出 JSON。")
+                        f"请把 TP1 放到更远的结构目标或改选 hold 重做这次决策，只输出 JSON。"
+                    ))
                 else:
-                    extra_user = (extra_user +
+                    extra_user = (extra_user + (
+                        f"\n\n[Insufficient R:R] Your structural SL={sl} and TP1={tp1} yield R:R={rr1:.2f}, "
+                        f"below the minimum {C.RR_MIN:g}. The engine preserves structural SL and will not move it; "
+                        f"choose a farther structural TP1 or switch to hold. Output JSON only."
+                        if is_en else
                         f"\n\n【盈亏比不足】你上次给的结构止损 SL={sl} 与 TP1={tp1} 的盈亏比只有 {rr1:.2f}，"
                         f"低于最小要求 {C.RR_MIN:g}。程序尊重结构止损不会强行替你挪动止损，"
-                        f"请把 TP1 放到更远的合理结构目标，或若方程不成立直接改为 hold。只输出 JSON。")
+                        f"请把 TP1 放到更远的合理结构目标，或若方程不成立直接改为 hold。只输出 JSON。"
+                    ))
                 d2, raw2 = self._ask_json(system, extra_user, self.mtd, phase)
                 if d2 is None:
                     break
@@ -258,7 +285,7 @@ class AIDecider:
         action = d.get("action", "hold")
         if action not in ("hold", "place_stop", "place_limit", "cancel", "modify"):
             action = "hold"      # close(主动平仓)已禁用：AI 不能主动平，只靠止盈/止损/超时出场
-        rep_cycle = d.get("cycle", "") or ""
+        rep_cycle = C.normalize_cycle(d.get("cycle"))
         if rep_cycle in C.CYCLES:
             self.last_cycle = rep_cycle
         norm_cycle = rep_cycle if rep_cycle in C.CYCLES else cycle

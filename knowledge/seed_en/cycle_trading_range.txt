@@ -1,0 +1,74 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+Regime: Trading Range
+Related concepts: Tight Trading Range (TTR), Barbwire, Breakout Mode, Failed Breakout, Magnets, Measured Move.
+
+1. Definition
+A Trading Range is a sideways market state oscillating between clear upper resistance and lower support with no sustained directional control: highs fail to extend, lows hold, and buyers and sellers are roughly balanced.
+Brooks' core rule of thumb: whenever you are unsure of the direction, assume the market is in a trading range; inside a trading range, most breakout attempts fail.
+- Tight Trading Range (TTR): the hardest trading environment — heavy bar overlap, repeated reversals, many dojis, prominent tails, alternating bull/bear bodies lasting 10–20+ bars.
+- Barbwire: an extreme TTR consisting of 3 or more heavily overlapping bars where at least one is a doji, often with tall bodies and spiky tails that whip out both sides.
+
+2. Recognition Signals
+1. Heavy bar-to-bar overlap (adjacent bars share more than half their range).
+2. Repeated fakeouts: rallies look ready to break up, then reverse down, and vice versa.
+3. Frequent dojis, small bodies, and alternating bull/bear candles.
+4. Prominent upper and lower wicks with closes pulled back toward bar midpoints.
+5. Swing highs stall around resistance; swing lows hold around support.
+6. EMA20 flattens out horizontally while price wraps back and forth around it.
+7. Barbwire test: if more than half of the middle bar's height falls inside the range of the adjacent bars (with a doji present), treat the cluster as barbwire.
+8. Barbwire frequently forms in the middle of the session range right on top of a flat EMA20.
+9. Reverse diagnostic: if breakout stop orders keep losing money, you are almost certainly in a trading range.
+
+3. Transitions & Ending Signals
+- Breakout Mode: Any trading range can eventually break out in either direction (an inflection area with valid arguments for both bulls and bears).
+- Most Breakouts Fail: Roughly 80% of upside and downside breakout attempts fail and get pulled back into the range.
+- Real Breakout Signature: One or (ideally) two+ consecutive strong trend bars with minimal tails closing decisively beyond the boundary.
+- Range as Magnet & Final Flag: Horizontal ranges act as powerful magnets pulling price back; a late range often becomes the "Final Flag" of a prior trend, leading to a failed breakout and at least a 2-legged reversal.
+- Trend Resumption: A TTR following a strong trend often resolves in the original trend direction with a second leg approximating the first leg (Measured Move).
+
+4. Tactical Approach
+General principle (Brooks): Buy Low, Sell High, Scalp/Fade boundaries when defense holds; do not chase breakouts inside the range. "A tight trading range trumps everything" — even gorgeous signal bars rarely exceed ~51%–55% directional odds inside a TTR.
+
+1) Stop Orders (`place_stop`)
+- Never chase a breakout inside the range or on the first tentative poke. Wait for strong follow-through or a clean Breakout Pullback (retest holding the broken boundary) before entering with a stop order in the breakout direction.
+- Barbwire rule: never enter on the initial breakout bar of barbwire; expect it to fail or wait for confirmed follow-through / pullback.
+
+2) Limit Orders (`place_limit`)
+- Only consider buying near clear lower support or selling near clear upper resistance when boundaries are well-defended and unlikely to break immediately.
+- Never place limit fades in the middle of the range, and never fade a boundary that is being repeatedly pounded with tight pressure, strong trend bars closing on the edge, or strong higher-timeframe trend pushing into it.
+
+3) Signal Bars & Entry
+- Fading a failed breakout after 1–2 bars often outperforms chasing the breakout.
+- For genuine breakout continuation, enter on a stop beyond the breakout pullback signal bar.
+
+4) Stop-Loss & Targets
+- Structural stops go beyond the failed-breakout extreme or the breakout bar's opposite end. Never use an arbitrary wide stop that breaks the Trader's Equation.
+- Inside-range targets: opposite boundary or range midpoint. Post-breakout targets: Measured Move equal to the range height or breakout leg.
+
+5) Direction Bias
+- Both long and short setups are valid at the respective extremes (Buy Low, Sell High).
+- Breakouts slightly favor the direction of the trend preceding the range (higher-timeframe flag).
+
+5. Common Traps & Failure Modes
+- Chasing breakouts inside the range (the single costliest habit in sideways markets).
+- Barbwire whipsaws: consecutive failed Low 2 and failed High 2 traps before the real move.
+- Being fooled by an isolated "pretty" signal bar inside a TTR — remember TTR trumps single-bar patterns.
+- Ignoring repeated boundary tests: after 4–5 tests of the same level, breakout odds rise markedly.
+
+6. Bar-by-Bar Questions
+1. Are bars overlapping heavily around a flat EMA20? (Yes → do not chase breakouts.)
+2. Where is price: near the top, bottom, or dead center of the range? (Middle → `hold`.)
+3. Did price just break a boundary with a single bar (likely failure) or 2+ strong trend bars with follow-through (wait for breakout pullback)?
+4. Is this barbwire / TTR? (Yes → `hold` or skip.)
+5. Does the range sit after a strong prior trend like a Final Flag?
+
+7. Reference Figures from Brooks
+- ~80% of upside and downside breakout attempts in trading ranges fail.
+- Inertia ("what just happened continues"): ~70%+ during active momentum, not a 50-50 coin flip.
+- TTR breakout directional odds: typically only ~51%–55% (slightly tilted toward prior trend).
+- Strong confirmed breakout reaching Measured Move target: ≥60% probability.
+- After 4–5 tests of a support/resistance edge, breakout probability increases.
+
+Sources
+- Al Brooks, Trading Price Action Trading Ranges (Breakout Mode; Ch. 22 Tight Trading Ranges & Barbwire; Ch. 24 Fig. 24.2 "80% of breakouts fail"; Magnets & Measured Moves).

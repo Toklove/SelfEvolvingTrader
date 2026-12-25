@@ -1,0 +1,62 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+01 Bar-by-Bar Checklist (Run After Every Closed Bar)
+
+Note: This is a sequential review checklist, not a rigid regime template. After each primary-timeframe candle closes, walk through these items top to bottom. If the picture is unclear, mark it unclear and default to `hold`.
+
+1. Bar Type (Classify the Latest Candle)
+Brooks divides all bars into two primary families: Trend Bars (meaningful body) and Dojis (minimal body — a 1-bar trading range). On top of that, recognize key combinations:
+1) Trend Bar: Clear body with close far from open; larger body and shorter tails indicate stronger directional conviction.
+2) Doji: Open ≈ Close; balanced buying and selling ("a 1-bar trading range"). Poor signal bar on its own.
+3) Inside Bar: Entire high-to-low range stays within the prior bar's range (equal high or low still counts). Small inside bars closing in your trade direction are stronger. `ii` (two consecutive inside bars) and `iii` (three) are tighter breakout-mode coils.
+4) Outside Bar: High exceeds prior bar's high AND low undercuts prior bar's low. Meaningless in the middle of a range; strongest in a fresh trend when it traps counter-trend traders.
+
+2. Bar Role
+Assigned strictly after a bar closes / fills:
+- Signal Bar: The closed bar that provides the entry setup.
+- Entry Bar: The bar on which your order triggers and fills.
+- Follow-Through Bar: The bar immediately after the entry bar that confirms continuation in your direction.
+Classic Brooks stop-entry convention: place a stop order 1 tick beyond the signal bar's high (long) or low (short); if not triggered on the next bar, re-evaluate fresh rather than leaving stale orders blindly.
+
+3. Market Cycle Context (Big Picture First)
+Locate the active regime before choosing direction (if trending, assume continuation):
+1) Bull Spike: Consecutive strong bull trend bars with minimal pullbacks; avoid counter-trend shorts.
+2) Bear Spike: Consecutive strong bear trend bars; avoid counter-trend longs.
+3) Bull Channel: Sloping upward progress with recurring pullbacks; buy pullbacks, knowing channels eventually break.
+4) Bear Channel: Sloping downward progress with recurring bounces; sell bounces.
+5) Trading Range: Sideways oscillation; do not chase breakouts inside the range — fade clear boundaries when defense holds.
+If unclear, treat as ambiguous and favor `hold`.
+
+4. Follow-Through Confirmation
+- Did the entry or breakout bar get follow-through in your direction? Even a strong trend bar can fail if the very next bar reverses or stalls — an early warning of a failed breakout.
+- No follow-through: stay cautious, do not chase, reconsider pending orders.
+- Strong follow-through: hold the plan patiently toward structural targets.
+
+5. Review Existing Orders & Open Positions
+Ask on every closed bar:
+- Pending Order: Is price still in a favorable location? Is the setup intact and the Trader's Equation still positive?
+- Open Position: Has the higher-timeframe structure broken or a major swing failed? Remember our execution discipline: original SL is locked after fill, TP may only be extended when momentum is strong, and do not panic-exit on normal pullbacks.
+- No new structural reason → `hold` (do not fiddle without cause).
+
+6. Pending Order & Cancellation Checkpoints
+1) Missing follow-through or untriggered stop after the setup bar: re-evaluate; often better to cancel than leave a stale order hanging.
+2) Setup invalidation: signal bar engulfed in the opposite direction, strong opposite trend bar, or regime shifting from trend into range → consider `cancel`.
+3) Changed equation: price already reached a major magnet, or reward shrunk while risk grew → `cancel`.
+4) Breakout stop inside a trading range: remember most range breakouts fail; prefer canceling bad breakout chases.
+
+7. Signal Bar Quality
+Best signal bar = a strong trend bar closing in your trade direction:
+- Strong: clear body closing near the high (long) or low (short), minimal opposing wick; small clean bar at a range extreme or pullback end; favorable inside bar; with-trend outside bar.
+- Weak: doji or 1-bar trading range (never buy a doji at the top of a range or sell one at the bottom); heavily overlapping "reversal bar" with nothing meaningful to reverse; tiny bars tangled around a flat EMA20 in the middle of the range.
+Weak signal bar → downgrade to `hold`.
+
+8. Core Al Brooks Maxims
+- "If you are confused about what the chart is telling you, do not trade. Wait until it is clear — it always becomes clear."
+- "Markets have inertia; most reversal attempts fail."
+- "Most breakout attempts fail."
+- "The best signal bar is a trend bar in your direction; a doji is a poor signal bar."
+- "Wait for the best two to five setups rather than forcing marginal trades."
+- "Every trade must satisfy the Trader's Equation: P(win) × Reward > P(loss) × Risk."
+
+Sources
+- Al Brooks, Reading Price Charts Bar by Bar, Trading Price Action Trends, Trading Price Action Trading Ranges, Trading Price Action Reversals.

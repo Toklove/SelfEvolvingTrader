@@ -1,14 +1,14 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Self-Evolving Trader · 实战</title>
+  <title>Self-Evolving Trader · Live</title>
   <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=28" />
+  <link rel="stylesheet" href="/static/style.css?v=29" />
   <script src="/static/vendor/lightweight-charts.js"></script>
 </head>
 <body>
@@ -22,7 +22,7 @@
   </div>
 
   <div class="app">
-    <!-- ============ 顶栏 ============ -->
+    <!-- ============ Topbar ============ -->
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -59,7 +59,7 @@
         </div>
         <div class="brand-text">
           <h1>SELF-EVOLVING&nbsp;TRADER</h1>
-          <p>价格行为 · 经验进化 · 实时推演</p>
+          <p data-i18n="brand_sub">Price Action · Experience Evolution · Live Terminal</p>
         </div>
       </div>
 
@@ -75,58 +75,62 @@
       </div>
 
       <div class="top-right">
-        <button class="ai-pill" id="aiPill" title="点击暂停 / 继续 AI">
+        <div class="lang-switch" id="langSwitch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang-btn="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-lang-btn="zh" aria-pressed="false">中文</button>
+        </div>
+        <button class="ai-pill" id="aiPill" data-i18n-title="ai_pill_title" title="Click to pause / resume AI">
           <i class="ai-dot"></i>
-          <span class="ai-main" id="aiMain">连接中</span>
+          <span class="ai-main" id="aiMain" data-i18n="connecting">Connecting</span>
           <span class="ai-sub" id="aiSub">—</span>
         </button>
-        <div class="countdown" title="距本根收盘">
+        <div class="countdown" data-i18n-title="countdown_title" title="Time until candle close">
           <svg viewBox="0 0 44 44" class="cd-ring">
             <circle cx="22" cy="22" r="19" class="cd-track" />
             <circle cx="22" cy="22" r="19" class="cd-prog" id="cdProg" />
           </svg>
           <div class="cd-text">
             <span class="cd-num" id="cdNum">--:--</span>
-            <span class="cd-label" id="cdLabel">本根收盘</span>
+            <span class="cd-label" id="cdLabel" data-i18n="candle_close">Bar Close</span>
           </div>
         </div>
       </div>
     </header>
 
-    <section class="watch-strip" id="marketStrip" aria-label="同时监控" hidden>
-      <div class="watch-label">同时监控<span id="marketCount" class="mono">—</span></div>
+    <section class="watch-strip" id="marketStrip" data-i18n-aria="watch_label" aria-label="WATCHLIST" hidden>
+      <div class="watch-label"><span data-i18n="watch_label">WATCHLIST</span><span id="marketCount" class="mono">—</span></div>
       <div class="watch-list" id="marketList"></div>
-      <button type="button" class="icon-btn watch-add" id="marketAdd" aria-haspopup="dialog" aria-label="批量添加市场" title="批量添加市场">＋<span>批量添加</span></button>
+      <button type="button" class="icon-btn watch-add" id="marketAdd" aria-haspopup="dialog" data-i18n-aria="watch_add_title" data-i18n-title="watch_add_title" aria-label="Batch add markets" title="Batch add markets">＋<span data-i18n="watch_add">Batch Add</span></button>
     </section>
 
-    <!-- ============ 主区 ============ -->
+    <!-- ============ Main Area ============ -->
     <main class="main" id="main">
       <section class="left">
         <div class="panel chart-panel" id="m15Panel">
           <span class="hud tl"></span><span class="hud tr"></span><span class="hud bl"></span><span class="hud br"></span>
           <div class="panel-head">
-            <div class="ph-title"><span class="ph-tag" id="baseTag">M15</span>主图</div>
+            <div class="ph-title"><span class="ph-tag" id="baseTag">M15</span><span data-i18n="main_chart">Main</span></div>
             <div class="legend">
               <span><i style="--c:var(--ema)"></i>EMA20</span>
-              <span><i style="--c:var(--res)"></i>阻力</span>
-              <span><i style="--c:var(--sup)"></i>支撑</span>
-              <span><i style="--c:var(--entry)"></i>入场</span>
-              <span><i style="--c:var(--sl)"></i>止损</span>
-              <span><i style="--c:var(--tp)"></i>止盈</span>
-              <span><b class="vl" style="--c:var(--ev-order)"></b>下单</span>
-              <span><b class="vl" style="--c:var(--ev-cancel)"></b>撤单</span>
-              <span><b class="vl" style="--c:var(--ev-fill)"></b>成交</span>
-              <span><b class="vl" style="--c:var(--ev-tp1)"></b>TP1半仓</span>
-              <span><b class="vl" style="--c:var(--ev-exit)"></b>出场</span>
-              <span class="lg-heat" id="lgHeat"><i class="heat-sw"></i>挂单热力</span>
-              <span class="lg-vp" id="lgVp"><i style="--c:#a78bfa"></i>成交量分布</span>
+              <span><i style="--c:var(--res)"></i><span data-i18n="lg_res">Res</span></span>
+              <span><i style="--c:var(--sup)"></i><span data-i18n="lg_sup">Sup</span></span>
+              <span><i style="--c:var(--entry)"></i><span data-i18n="lg_entry">Entry</span></span>
+              <span><i style="--c:var(--sl)"></i><span data-i18n="lg_sl">SL</span></span>
+              <span><i style="--c:var(--tp)"></i><span data-i18n="lg_tp">TP</span></span>
+              <span><b class="vl" style="--c:var(--ev-order)"></b><span data-i18n="lg_order">Order</span></span>
+              <span><b class="vl" style="--c:var(--ev-cancel)"></b><span data-i18n="lg_cancel">Cancel</span></span>
+              <span><b class="vl" style="--c:var(--ev-fill)"></b><span data-i18n="lg_fill">Fill</span></span>
+              <span><b class="vl" style="--c:var(--ev-tp1)"></b><span data-i18n="lg_tp1">TP1 50%</span></span>
+              <span><b class="vl" style="--c:var(--ev-exit)"></b><span data-i18n="lg_exit">Exit</span></span>
+              <span class="lg-heat" id="lgHeat"><i class="heat-sw"></i><span data-i18n="lg_heat">Heatmap</span></span>
+              <span class="lg-vp" id="lgVp"><i style="--c:#a78bfa"></i><span data-i18n="lg_vp">Vol Profile</span></span>
             </div>
             <div class="ph-actions">
-              <button class="icon-btn" id="fitBtn" title="回到最新一根">
-                <svg viewBox="0 0 24 24"><path d="M5 12h11"/><path d="m12 7 5 5-5 5"/><path d="M20 5v14"/></svg>最新
+              <button class="icon-btn" id="fitBtn" data-i18n-title="btn_latest_title" title="Jump to latest bar">
+                <svg viewBox="0 0 24 24"><path d="M5 12h11"/><path d="m12 7 5 5-5 5"/><path d="M20 5v14"/></svg><span data-i18n="btn_latest">Latest</span>
               </button>
-              <button class="icon-btn" id="sideBtn" title="收起 / 展开右栏">
-                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>侧栏
+              <button class="icon-btn" id="sideBtn" data-i18n-title="btn_side_title" title="Toggle right sidebar">
+                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg><span data-i18n="btn_side">Sidebar</span>
               </button>
             </div>
           </div>
@@ -140,9 +144,9 @@
         <div class="panel chart-panel h1-panel" id="h1Panel">
           <span class="hud tl"></span><span class="hud tr"></span><span class="hud bl"></span><span class="hud br"></span>
           <div class="panel-head">
-            <div class="ph-title"><span class="ph-tag ph-tag-2" id="highTag">H1</span><span id="h1Title">成交量</span></div>
+            <div class="ph-title"><span class="ph-tag ph-tag-2" id="highTag">H1</span><span id="h1Title" data-i18n="sub_vol">Volume</span></div>
             <div class="ph-actions">
-              <button class="icon-btn icon-only" id="h1Btn" title="折叠 / 展开 H1">
+              <button class="icon-btn icon-only" id="h1Btn" data-i18n-title="h1_toggle_title" title="Collapse / expand sub-chart">
                 <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
               </button>
             </div>
@@ -153,7 +157,7 @@
         </div>
 
         <div class="summary-line" id="summaryLine">
-          <span class="sl-tag">最近决策</span><span id="summaryText">等待第一次决策…</span>
+          <span class="sl-tag" data-i18n="latest_tag">LATEST</span><span id="summaryText" data-i18n="waiting_first_dec">Waiting for first decision…</span>
           <a class="attrib" href="https://www.tradingview.com/" target="_blank" rel="noopener">Charts · TradingView</a>
         </div>
       </section>
@@ -163,16 +167,16 @@
         <nav class="tabs" id="tabs">
           <span class="tab-thumb" id="tabThumb"></span>
           <button class="tab active" data-tab="decision">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>决策
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span data-i18n="tab_decision">Decision</span>
           </button>
           <button class="tab" data-tab="position">
-            <svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>持仓<i class="tab-dot" id="posDot"></i>
+            <svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg><span data-i18n="tab_position">Position</span><i class="tab-dot" id="posDot"></i>
           </button>
           <button class="tab" data-tab="timeline">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>时间线
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span data-i18n="tab_timeline">Timeline</span>
           </button>
           <button class="tab" data-tab="settings">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span data-i18n="tab_settings">Settings</span>
           </button>
         </nav>
         <div class="tab-body">
@@ -181,11 +185,11 @@
             <section class="stream-box" id="streamBox">
               <div class="stream-head">
                 <span class="eq" id="streamEq"><i></i><i></i><i></i><i></i></span>
-                <span class="st-title">AI 实时分析</span>
-                <span class="st-sub" id="streamSub">等待下一根</span>
+                <span class="st-title" data-i18n="stream_title">AI Live Analysis</span>
+                <span class="st-sub" id="streamSub" data-i18n="stream_wait">Waiting for next bar</span>
               </div>
               <div class="stream-pane" id="streamPane">
-                <div class="stream-empty" id="streamEmpty">每根 K 线收盘时，AI 的思考和分析会在这里逐字出现。</div>
+                <div class="stream-empty" id="streamEmpty" data-i18n="stream_empty">As each bar closes, AI reasoning and structured analysis stream here in real time.</div>
               </div>
             </section>
           </div>
@@ -199,52 +203,53 @@
 
   <dialog class="assist-dialog watch-dialog" id="marketDialog" aria-labelledby="marketTitle">
     <form id="marketForm">
-      <h2 id="marketTitle">批量添加市场</h2>
-      <label for="marketSourceSelect">数据源</label>
+      <h2 id="marketTitle" data-i18n="dlg_mkt_title">Batch Add Markets</h2>
+      <label for="marketSourceSelect" data-i18n="dlg_mkt_source">Data Source</label>
       <select class="sel" id="marketSourceSelect" required></select>
-      <label for="marketSymbols">品种代码</label>
+      <label for="marketSymbols" data-i18n="dlg_mkt_symbols">Symbols</label>
       <textarea class="txt" id="marketSymbols" rows="2" autofocus required spellcheck="false" aria-describedby="marketSymbolsHint"></textarea>
-      <p id="marketSymbolsHint" class="assist-dialog-note">多个品种用空格、逗号或换行分隔。</p>
-      <fieldset><legend>监控周期（可多选）</legend><div id="marketIntervals"></div></fieldset>
+      <p id="marketSymbolsHint" class="assist-dialog-note" data-i18n="dlg_mkt_symbols_hint">Separate multiple symbols with spaces, commas, or newlines.</p>
+      <fieldset><legend data-i18n="dlg_mkt_intervals">Timeframes (multi-select)</legend><div id="marketIntervals"></div></fieldset>
       <p id="marketEstimate" class="assist-dialog-note" role="status"></p>
-      <p class="assist-dialog-note">各路独立模拟交易，切换查看不会暂停其他市场。添加后会增加行情请求和模型用量。</p>
+      <p class="assist-dialog-note" data-i18n="dlg_mkt_note">Each market runs isolated paper trading; switching views will not pause others. Adding markets increases feed and LLM usage.</p>
       <p id="marketError" role="alert"></p>
       <div class="assist-dialog-actions">
-        <button class="icon-btn" type="button" id="marketCancel">取消</button>
-        <button class="icon-btn assist-primary" type="submit" id="marketSubmit">添加监控</button>
+        <button class="icon-btn" type="button" id="marketCancel" data-i18n="btn_cancel">Cancel</button>
+        <button class="icon-btn assist-primary" type="submit" id="marketSubmit" data-i18n="btn_add_watch">Add Markets</button>
       </div>
     </form>
   </dialog>
   <dialog class="assist-dialog" id="binanceAssistDialog" aria-labelledby="binanceAssistTitle" aria-describedby="binanceAssistDesc">
-    <h2 id="binanceAssistTitle">这项 AI 辅助功能仅支持币安</h2>
-    <p id="binanceAssistDesc">订单流、期权、挂单热力图和成交量分布目前只能从币安获取。要用这些数据辅助 AI 分析，请先切换到币安数据源，再打开所需的开关。</p>
-    <p class="assist-dialog-note">切换数据源会结束当前模拟局。</p>
+    <h2 id="binanceAssistTitle" data-i18n="dlg_ba_title">Binance-Only AI Microstructure Feature</h2>
+    <p id="binanceAssistDesc" data-i18n="dlg_ba_desc">Order flow, options, liquidity heatmap, and Volume Profile are currently available only for Binance feeds. Switch to a Binance data source first.</p>
+    <p class="assist-dialog-note" data-i18n="dlg_ba_note">Switching data sources resets the current paper episode.</p>
     <div class="assist-dialog-actions">
-      <button type="button" class="icon-btn" id="cancelBinanceAssist">取消</button>
-      <button type="button" class="icon-btn assist-primary" id="switchToBinance" autofocus>切换数据源到币安</button>
+      <button type="button" class="icon-btn" id="cancelBinanceAssist" data-i18n="btn_cancel">Cancel</button>
+      <button type="button" class="icon-btn assist-primary" id="switchToBinance" autofocus data-i18n="dlg_ba_switch">Switch to Binance</button>
     </div>
   </dialog>
   <dialog class="assist-dialog" id="leaveBinanceDialog" aria-labelledby="leaveBinanceTitle" aria-describedby="leaveBinanceDesc">
-    <h2 id="leaveBinanceTitle">切换后将停用币安辅助数据</h2>
-    <p id="leaveBinanceDesc">切换到<span id="leaveBinanceTarget"></span>后，将无法使用订单流、期权、挂单热力图和成交量分布图。AI 仍可分析 K 线，但缺少这些市场信息将会降低决策准确率。</p>
-    <p class="assist-dialog-note">切换数据源还会结束当前模拟局。确定要继续吗？</p>
+    <h2 id="leaveBinanceTitle" data-i18n="dlg_lb_title">Binance Microstructure Assist Will Be Disabled</h2>
+    <p id="leaveBinanceDesc"><span data-i18n="dlg_lb_desc_1">After switching to </span><span id="leaveBinanceTarget"></span><span data-i18n="dlg_lb_desc_2">, order flow, options, liquidity heatmap, and Volume Profile will be unavailable. AI can still analyze candlesticks, but without microstructure context.</span></p>
+    <p class="assist-dialog-note" data-i18n="dlg_lb_note">Switching data sources also resets the current paper episode. Continue?</p>
     <div class="assist-dialog-actions">
-      <button type="button" class="icon-btn assist-primary" id="keepBinance" autofocus>保留币安数据源</button>
-      <button type="button" class="icon-btn" id="confirmLeaveBinance">继续切换</button>
+      <button type="button" class="icon-btn assist-primary" id="keepBinance" autofocus data-i18n="dlg_lb_keep">Keep Binance Feed</button>
+      <button type="button" class="icon-btn" id="confirmLeaveBinance" data-i18n="dlg_lb_confirm">Switch Anyway</button>
     </div>
   </dialog>
   <dialog class="assist-dialog" id="feedUnavailableDialog" aria-labelledby="feedUnavailableTitle" aria-describedby="feedUnavailableDesc">
-    <h2 id="feedUnavailableTitle">无法连接行情服务</h2>
+    <h2 id="feedUnavailableTitle" data-i18n="dlg_fu_title">Market Feed Unavailable</h2>
     <p id="feedUnavailableDesc" style="white-space:pre-line"></p>
-    <p class="assist-dialog-note">切换数据源会结束当前模拟局。也可在环境变量中配置 BINANCE_API_BASE / BINANCE_FAPI_BASE。</p>
+    <p class="assist-dialog-note" data-i18n="dlg_fu_note">Switching data sources resets the current paper episode. You can also override BINANCE_API_BASE / BINANCE_FAPI_BASE via environment variables.</p>
     <div class="assist-dialog-actions">
-      <button type="button" class="icon-btn assist-primary" id="fallbackToSpot" autofocus>切换回币安现货数据源</button>
-      <button type="button" class="icon-btn" id="feedDialogClose">关闭</button>
+      <button type="button" class="icon-btn assist-primary" id="fallbackToSpot" autofocus data-i18n="dlg_fu_fallback">Switch Back to Binance Spot</button>
+      <button type="button" class="icon-btn" id="feedDialogClose" data-i18n="btn_close">Close</button>
     </div>
   </dialog>
   <div class="toast" id="toast"></div>
 
   <script src="/static/bg.js?v=2"></script>
-  <script src="/static/app.js?v=70"></script>
+  <script src="/static/i18n.js?v=1"></script>
+  <script src="/static/app.js?v=72"></script>
 </body>
 </html>

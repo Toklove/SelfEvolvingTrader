@@ -74,7 +74,7 @@ def delta_cvd_series(df: pd.DataFrame) -> tuple[list[float], list[float]] | tupl
     return deltas, cvds
 
 
-def cvd_pivots_text(df: pd.DataFrame, last_n: int | None = None) -> str:
+def cvd_pivots_text(df: pd.DataFrame, last_n: int | None = None, *, lang: str | None = None) -> str:
     """提取当前窗口内近期摆动高低点及其对应 CVD（纯客观数据，不下交易结论），
     帮助模型在读长表时快速核对价格与 CVD 是否背离。"""
     if df is None or len(df) < 10:
@@ -144,80 +144,143 @@ def cvd_pivots_text(df: pd.DataFrame, last_n: int | None = None) -> str:
         return ""
 
     lab = lambda idx: idx - (n - 1)
+    is_en = C.get_prompt_lang(lang) == "en"
     lines = []
     if len(lows) >= 2:
-        row = " → ".join(f"{lab(i)}低{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
-        (i1, p1), (i2, p2) = lows[-2], lows[-1]
-        if p2 < p1 and cvds[i2] > cvds[i1]:
-            row += "（最近两低：价更低而CVD更高）"
-        lines.append("近期波段低点：" + row)
+        if is_en:
+            row = " -> ".join(f"{lab(i)} L:{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
+            (i1, p1), (i2, p2) = lows[-2], lows[-1]
+            if p2 < p1 and cvds[i2] > cvds[i1]:
+                row += " (last two lows: lower price, higher CVD)"
+            lines.append("Recent swing lows: " + row)
+        else:
+            row = " → ".join(f"{lab(i)}低{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in lows)
+            (i1, p1), (i2, p2) = lows[-2], lows[-1]
+            if p2 < p1 and cvds[i2] > cvds[i1]:
+                row += "（最近两低：价更低而CVD更高）"
+            lines.append("近期波段低点：" + row)
     if len(highs) >= 2:
-        row = " → ".join(f"{lab(i)}高{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
-        (i1, p1), (i2, p2) = highs[-2], highs[-1]
-        if p2 > p1 and cvds[i2] < cvds[i1]:
-            row += "（最近两高：价更高而CVD更低）"
-        lines.append("近期波段高点：" + row)
+        if is_en:
+            row = " -> ".join(f"{lab(i)} H:{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
+            (i1, p1), (i2, p2) = highs[-2], highs[-1]
+            if p2 > p1 and cvds[i2] < cvds[i1]:
+                row += " (last two highs: higher price, lower CVD)"
+            lines.append("Recent swing highs: " + row)
+        else:
+            row = " → ".join(f"{lab(i)}高{p:.2f}(cvd {fmt_signed_vol(cvds[i])})" for i, p in highs)
+            (i1, p1), (i2, p2) = highs[-2], highs[-1]
+            if p2 > p1 and cvds[i2] < cvds[i1]:
+                row += "（最近两高：价更高而CVD更低）"
+            lines.append("近期波段高点：" + row)
     return "\n".join(lines)
 
 
-@functools.lru_cache(maxsize=16)
-def _read_seed(name: str) -> str:
-    p = C.SEED_DIR / name
+_SEED_EN_CYCLE_FILES = {
+    "极速上涨": "cycle_bull_spike.txt",
+    "极速下跌": "cycle_bear_spike.txt",
+    "上涨通道": "cycle_bull_channel.txt",
+    "下跌通道": "cycle_bear_channel.txt",
+    "震荡区间": "cycle_trading_range.txt",
+}
+
+
+@functools.lru_cache(maxsize=32)
+def _read_seed(name: str, lang: str = "zh") -> str:
+    base_dir = C.SEED_EN_DIR if lang == "en" else C.SEED_DIR
+    p = base_dir / name
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
-@functools.lru_cache(maxsize=1)
-def all_seed() -> str:
+def all_seed(lang: str | None = None) -> str:
     """把 seed 目录下所有资料拼成一段（plan 阶段需要对比全部五个周期）。"""
-    order = ["00_人设与思维.txt", "01_逐棒检查单.txt", "02_EMA20用法.txt",
-             "cycle_极速上涨.txt", "cycle_极速下跌.txt",
-             "cycle_上涨通道.txt", "cycle_下跌通道.txt", "cycle_震荡区间.txt"]
+    eff = C.get_prompt_lang(lang)
+    return _all_seed_cached(eff)
+
+
+@functools.lru_cache(maxsize=4)
+def _all_seed_cached(lang: str) -> str:
+    if lang == "en":
+        order = [
+            "00_persona_and_mindset.txt", "01_bar_by_bar_checklist.txt", "02_ema20_usage.txt",
+            "cycle_bull_spike.txt", "cycle_bear_spike.txt",
+            "cycle_bull_channel.txt", "cycle_bear_channel.txt", "cycle_trading_range.txt",
+        ]
+    else:
+        order = ["00_人设与思维.txt", "01_逐棒检查单.txt", "02_EMA20用法.txt",
+                 "cycle_极速上涨.txt", "cycle_极速下跌.txt",
+                 "cycle_上涨通道.txt", "cycle_下跌通道.txt", "cycle_震荡区间.txt"]
     parts = []
     for name in order:
-        txt = _read_seed(name)
+        txt = _read_seed(name, lang)
         if txt:
             parts.append(f"===== {name} =====\n{txt}")
     return "\n\n".join(parts)
 
 
-@functools.lru_cache(maxsize=8)
-def focused_seed(cycle: str) -> str:
+def focused_seed(cycle: str, lang: str | None = None) -> str:
     """精简 seed：仅加载通用 3 份 + 当前周期 1 份（比全量省约 45% system prompt token）。"""
+    eff = C.get_prompt_lang(lang)
+    canon = C.normalize_cycle(cycle) or cycle
+    return _focused_seed_cached(canon, eff)
+
+
+@functools.lru_cache(maxsize=16)
+def _focused_seed_cached(cycle: str, lang: str) -> str:
     if cycle not in C.CYCLES:
-        return all_seed()
-    order = ["00_人设与思维.txt", "01_逐棒检查单.txt", "02_EMA20用法.txt", f"cycle_{cycle}.txt"]
+        return _all_seed_cached(lang)
+    if lang == "en":
+        order = [
+            "00_persona_and_mindset.txt", "01_bar_by_bar_checklist.txt", "02_ema20_usage.txt",
+            _SEED_EN_CYCLE_FILES[cycle],
+        ]
+    else:
+        order = ["00_人设与思维.txt", "01_逐棒检查单.txt", "02_EMA20用法.txt", f"cycle_{cycle}.txt"]
     parts = []
     for name in order:
-        txt = _read_seed(name)
+        txt = _read_seed(name, lang)
         if txt:
             parts.append(f"===== {name} =====\n{txt}")
     return "\n\n".join(parts)
 
 
-def persona_and_checklist() -> str:
-    return _read_seed("00_人设与思维.txt") + "\n\n" + _read_seed("01_逐棒检查单.txt")
+def persona_and_checklist(lang: str | None = None) -> str:
+    eff = C.get_prompt_lang(lang)
+    if eff == "en":
+        return _read_seed("00_persona_and_mindset.txt", "en") + "\n\n" + _read_seed("01_bar_by_bar_checklist.txt", "en")
+    return _read_seed("00_人设与思维.txt", "zh") + "\n\n" + _read_seed("01_逐棒检查单.txt", "zh")
 
 
-def cycle_seed(cycle: str) -> str:
-    return _read_seed(f"cycle_{cycle}.txt")
+def cycle_seed(cycle: str, lang: str | None = None) -> str:
+    eff = C.get_prompt_lang(lang)
+    canon = C.normalize_cycle(cycle) or cycle
+    if eff == "en":
+        fname = _SEED_EN_CYCLE_FILES.get(canon)
+        return _read_seed(fname, "en") if fname else ""
+    return _read_seed(f"cycle_{canon}.txt", "zh")
 
 
-def bars_to_text(df: pd.DataFrame, last_n: int | None = None, *, include_flow: bool = True) -> str:
+def bars_to_text(df: pd.DataFrame, last_n: int | None = None, *, include_flow: bool = True, lang: str | None = None) -> str:
     """M15 K 线转紧凑文本。隐藏时间，只给序号与 OHLC + EMA20 + 量（有主动买量时附净量与窗口 CVD）。"""
-    return _bars_core(df, last_n, include_flow=include_flow)
+    return _bars_core(df, last_n, include_flow=include_flow, lang=lang)
 
 
-def _bars_core(df: pd.DataFrame, last_n: int | None = None, *, include_flow: bool = True) -> str:
+def _bars_core(df: pd.DataFrame, last_n: int | None = None, *, include_flow: bool = True, lang: str | None = None) -> str:
     if last_n:
         df = df.tail(last_n)
     has_ema = "ema20" in df.columns
     has_vol = "tick_volume" in df.columns
     deltas, cvds = delta_cvd_series(df) if include_flow else (None, None)
     has_flow = deltas is not None and cvds is not None
-    head = ("序号 开 高 低 收"
-            + (" ema20" if has_ema else "")
-            + (" 量" if has_vol else "")
-            + (" 净量 cvd" if has_flow else ""))
+    if C.get_prompt_lang(lang) == "en":
+        head = ("idx O H L C"
+                + (" ema20" if has_ema else "")
+                + (" vol" if has_vol else "")
+                + (" delta cvd" if has_flow else ""))
+    else:
+        head = ("序号 开 高 低 收"
+                + (" ema20" if has_ema else "")
+                + (" 量" if has_vol else "")
+                + (" 净量 cvd" if has_flow else ""))
     lines = [head]
     base = len(df)
     for k, (_, r) in enumerate(df.iterrows()):
@@ -235,12 +298,12 @@ def _bars_core(df: pd.DataFrame, last_n: int | None = None, *, include_flow: boo
     return "\n".join(lines)
 
 
-def h1_text(m15_close_time: int, *, include_flow: bool = True) -> str:
+def h1_text(m15_close_time: int, *, include_flow: bool = True, lang: str | None = None) -> str:
     """给 AI 看的 H1 大周期文本：只含已收盘的 H1（无未来函数），最近 N 根。"""
     h1 = D.h1_closed_before(m15_close_time, C.H1_CONTEXT_BARS)
     if len(h1) == 0:
         return ""
-    return _bars_core(h1, include_flow=include_flow)
+    return _bars_core(h1, include_flow=include_flow, lang=lang)
 
 
 # ---------- 阶段一：开局 plan ----------
@@ -271,15 +334,58 @@ ema20 是20根指数均线（只用该根及之前的收盘价算，无未来信
 """
 
 
+PLAN_SYSTEM_EN = """You are an Al Brooks Price Action trading analyst. Below are two candlestick series with dates and symbols masked:
+Higher timeframe H1 (strictly closed bars for directional bias) and primary timeframe M15 (for setup structure). Each row gives: idx O H L C ema20 vol (plus delta and cvd when order-flow data is enabled).
+- ema20 is the 20-bar exponential moving average (causal, no look-ahead).
+- vol is bar volume; use it only for relative comparison against nearby bars, not absolute scale.
+- delta is aggressive buy volume minus sell volume, and cvd is cumulative delta within the window to inspect buying/selling pressure and divergence.
+First read H1 for higher-timeframe bias (bullish / bearish / range), then analyze M15 structure.
+20EMA is critical in Price Action: strong trends ride one side of 20EMA with pullbacks to it; trading ranges repeatedly cross a flat 20EMA.
+Your task: classify the current M15 market cycle and identify two key structural levels (upper resistance, lower support).
+The cycle MUST be one of these five exact labels: Bull Spike, Bear Spike, Bull Channel, Bear Channel, Trading Range.
+
+Important: the distance between upper resistance and lower support must be at least {MIN_TP1_ATR} ATR wide.
+If no clear structure meets this minimum width, do NOT force a narrow box — classify as barbwire/chop and set skip.
+
+If price action lacks clear structure or is not worth trading (e.g., barbwire: overlapping small bodies/dojis tangled around flat 20EMA), set skip to an integer between 5 and 50 bars so the engine fast-forwards and re-evaluates later. When clear support/resistance exists, set skip to 0.
+
+The reference guides below are context only, not rigid rules. Trust what the chart actually shows.
+
+Output ONLY a single JSON object with no extra text (keep internal thinking concise; focus on H1 bias, key swings, and EMA20 without reciting every bar):
+{"cycle":"one of the 5 labels","upper":number,"lower":number,"skip":0_or_bars_to_skip,"reason":"1-2 sentences explaining H1 bias, key levels, and whether to skip"}
+"""
+
+
 def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
-                      atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
+                      atr: float = 0.0, extra: str = "", *, include_flow: bool = True,
+                      lang: str | None = None) -> tuple[str, str]:
+    eff = C.get_prompt_lang(lang)
     base_sec, _, base, high = C.get_tf()
+    m15_close = int(warmup["time"].iloc[-1]) + base_sec
+    h1 = h1_text(m15_close, include_flow=include_flow, lang=eff)
+    parts = []
+    if eff == "en":
+        system = (PLAN_SYSTEM_EN.replace("H1", high).replace("M15", base)
+                  .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
+                  + "\n\n[Reference Guides (all 5 market cycles included; classify objectively)]\n" + all_seed("en"))
+        if h1:
+            parts.append(f"[Higher Timeframe {high} (closed bars only for bias; 0 = latest closed bar)]\n" + h1)
+        if min_gap > 0:
+            parts.append(f"[Hard Requirement] Resistance minus support must be at least {min_gap:.2f} points "
+                         f"(current ATR≈{atr:.2f}, {C.MIN_TP1_ATR:g} ATR). "
+                         f"If no clean structure reaches this width, mark as barbwire and set skip > 0.")
+        if extra:
+            parts.append("[Auxiliary Microstructure Data (order flow / options / depth / volume profile — reference only)]\n" + extra)
+        if include_flow:
+            pv_txt = cvd_pivots_text(warmup, C.CONTEXT_BARS, lang="en")
+            if pv_txt:
+                parts.append(f"[Primary {base} Recent Swings vs. CVD (indices match table below — reference only)]\n" + pv_txt)
+        parts.append(f"[Primary Timeframe {base} (0 = latest)]\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow, lang="en"))
+        return system, "\n\n".join(parts)
+
     system = (PLAN_SYSTEM.replace("H1", high).replace("M15", base)
               .replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
-              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + all_seed())
-    m15_close = int(warmup["time"].iloc[-1]) + base_sec
-    h1 = h1_text(m15_close, include_flow=include_flow)
-    parts = []
+              + "\n\n【全部参考资料（五个周期都在里面，自己判断是哪个）】\n" + all_seed("zh"))
     # 静在前、动在后，最大化前缀缓存（Prompt Caching）命中率；最新 K 线仍置最底部。
     if h1:
         parts.append(f"【大周期 {high}（已收盘，定大方向；0=最新已收盘的K线）】\n" + h1)
@@ -291,10 +397,10 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
     if extra:      # 辅助数据放在最新 K 线之前
         parts.append("【辅助数据（订单流/期权/挂单墙/成交量分布，参考，不是规则）】\n" + extra)
     if include_flow:
-        pv_txt = cvd_pivots_text(warmup, C.CONTEXT_BARS)
+        pv_txt = cvd_pivots_text(warmup, C.CONTEXT_BARS, lang="zh")
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
-    parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow))
+    parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow, lang="zh"))
     return system, "\n\n".join(parts)
 
 
@@ -378,16 +484,108 @@ modify 时 entry 和 sl 必须填 0，只填要延伸的 tp1 或 tp2 的新价�
 """
 
 
+DECIDE_SYSTEM_EN = """You are an Al Brooks Price Action trading analyst making bar-by-bar decisions. Dates and symbols are masked.
+You receive two timeframes: higher timeframe H1 (strictly closed bars for directional bias) and primary timeframe M15 (bar-by-bar execution). Each row gives: idx O H L C ema20 vol (plus delta and cvd when order flow is enabled).
+- ema20 is the causal 20-bar EMA.
+- vol is relative bar volume (compare only to nearby bars).
+- delta (taker buy - taker sell) and cvd (window cumulative delta) show aggressive order flow and divergence; judge relative swings and slope within the window.
+Read H1 first for macro bias, then seek aligned setups on M15 using 20EMA location, pullbacks, and slope.
+Price has entered your active support/resistance zone; decide on each closed bar.
+
+Allowed actions (choose strictly one):
+- hold: do nothing on this bar.
+- place_stop: place a stop-entry order (triggers on breakout through entry).
+- place_limit: place a limit-entry order (triggers on pullback to entry).
+- cancel: cancel the current pending order.
+- modify: only while in a position; may ONLY extend untriggered TP1/TP2 further into profit.
+
+New-Entry Order-Type Preference (flat entries only; reverse-exit orders while in position are exempt):
+- Trend cycles (Bull Spike, Bear Spike, Bull Channel, Bear Channel): strongly prefer stop orders (place_stop) beyond a signal bar or structure so momentum confirms entry; avoid counter-trend limit entries unless clearly justified. When no clean breakout signal exists, hold.
+- Trading Range: avoid chasing breakouts inside the range; use limit orders only near clear, well-defended boundaries (buy near support, sell near resistance). If a boundary looks ready to break (repeated tests, tight pressure hugging the edge, strong trend bars closing on the boundary, or strong H1 trend pushing into it), do NOT place a limit fade — hold or wait for breakout confirmation/pullback with place_stop.
+- If any reference note conflicts with these preferences, follow these preferences and explain any exception in reason.
+
+CVD Divergence Guidance (when delta/cvd columns are present; use judgment with price action):
+- Bullish divergence: price prints a new swing low while CVD fails to make a lower low (or delta flips strongly positive) → selling exhaustion / passive absorption; avoid chasing shorts and consider canceling stale short pending orders.
+- Bearish divergence: price prints a new swing high while CVD fails to make a higher high (or delta flips strongly negative) → buying exhaustion / passive supply; avoid chasing longs and consider canceling stale long pending orders.
+- Strong unilateral spikes can steamroll brief divergences; always weigh 20EMA, H1 bias, and signal bar quality, and note in reason whether CVD divergence affected your decision.
+
+Position Management & Exit Discipline:
+- You cannot market-close directly. Open positions exit via TP1/TP2, hard stop-loss, a reverse-exit trigger order, or timeout.
+- Placing an opposite-side order while in a position automatically registers as a reverse-exit trigger order (flattens the position on trigger without reversing into a new trade; may be canceled with cancel).
+- Once filled, the original stop-loss is PERMANENTLY LOCKED — never move, trail, or breakeven-adjust SL via modify.
+- Extended targets must move further into profit (higher for longs, lower for shorts); TP1 cannot exceed TP2. After TP1 closes half, only TP2 may be extended.
+- Never abuse reverse-exit limit orders to pull take-profit closer or scratch tiny profits. Once TP1 is banked and H1 trend structure remains intact, default to holding the runner toward TP2 through normal M15 pullbacks. Only deploy a defensive reverse-exit (preferring place_stop beyond broken structure) when H1 structure or a major swing clearly breaks.
+- Only extend TP2 via modify when price is advancing strongly toward TP2; never push TP2 farther away during a pullback. Avoid rapid order-cancel churn on single dojis or pauses.
+
+Entry Rules (for place_stop / place_limit):
+1. Provide all four prices: entry, sl, tp1, tp2 (tp1 may equal tp2).
+2. Buy: tp1 > entry and sl < entry; Sell: tp1 < entry and sl > entry.
+3. TP1 reward-to-risk is enforced between 1.0 and 1.5 by the engine.
+4. TP1 distance from entry must be at least {MIN_TP1_ATR} ATR; smaller targets are rejected for retry.
+
+Structural Stop & Target Placement (No Scalping):
+- Place SL at real chart structure (opposite side of signal bar, beyond recent swing extreme, or outside S/R) with room for normal ATR volatility.
+- Place TP1 at the next meaningful structural target (prior swing, measured move, or range edge) — aim for the higher end of valid reward-to-risk rather than bare minimums.
+- Place TP2 at a major structural target (distant swing, round level, channel boundary, measured move) in trends so the remaining 50% captures big moves; tighten TP2 near the opposite edge only in Trading Ranges.
+
+Always explain in reason why SL/TP and updated upper/lower levels sit where they do, and which reference or card (if any) you used.
+On EVERY bar, output refreshed upper (resistance) and lower (support) levels reflecting the latest bar (at least {MIN_TP1_ATR} ATR apart).
+
+Output ONLY a single JSON object with no extra text (keep internal thinking concise; focus on structure, EMA20, signal bar, and R:R):
+{"action":"hold|place_stop|place_limit|cancel|modify","side":"buy or sell (orders only)","entry":num,"sl":num,"tp1":num,"tp2":num,"upper":num,"lower":num,"cycle":"Bull Spike|Bear Spike|Bull Channel|Bear Channel|Trading Range","reason":"concise rationale"}
+For hold/cancel, set entry/sl/tp1/tp2 to 0 while still providing real upper/lower prices.
+For modify, set entry and sl to 0, fill only the extended tp1/tp2 price, and set unchanged targets to 0.
+"""
+
+
 def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
                         cards_text: str, min_tp1_pts: float = 0.0,
-                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True) -> tuple[str, str]:
+                        atr: float = 0.0, extra: str = "", *, include_flow: bool = True,
+                        lang: str | None = None) -> tuple[str, str]:
     """根据 FOCUSED_CYCLE_SEED 决定注入精简 seed（通用+当前周期）还是全量 seed。"""
+    eff = C.get_prompt_lang(lang)
     base_sec, _, base, high = C.get_tf()
+    m15_close = int(ctx["time"].iloc[-1]) + base_sec
+    h1 = h1_text(m15_close, include_flow=include_flow, lang=eff)
+
+    if eff == "en":
+        cyc_en = C.cycle_label(cycle, "en")
+        seed_block = (
+            f"\n\n[Core Reference Guides (Active Cycle: {cyc_en}; report any regime shift in the cycle field)]\n"
+            + focused_seed(cycle, "en")
+            if C.FOCUSED_CYCLE_SEED else
+            "\n\n[All Reference Guides (all 5 cycles included; judge the current regime yourself)]\n" + all_seed("en")
+        )
+        sys_body = DECIDE_SYSTEM_EN.replace("H1", high).replace("M15", base).replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
+        if getattr(C, "RR_POLICY", "preserve_sl") == "preserve_sl":
+            sys_body = sys_body.replace(
+                "3. TP1 reward-to-risk is enforced between 1.0 and 1.5 by the engine.",
+                f"3. The engine preserves your structural stop-loss (never shifts SL) and requires TP1 reward-to-risk >= {C.RR_MIN:g} (higher is better; lower R:R is rejected).",
+            )
+        system = sys_body + seed_block
+        parts = []
+        if cards_text:
+            parts.append("[Historical Experience Cards: evaluated by counterfactual delta_R vs. holding; past outcomes do not guarantee repetition.]\n" + cards_text)
+        if h1:
+            parts.append(f"[Higher Timeframe {high} (closed bars only for bias; 0 = latest closed bar)]\n" + h1)
+        parts.append("[Current Position / Pending Order State]\n" + state_text)
+        if min_tp1_pts > 0:
+            parts.append(f"[Hard Requirement] Any new order must place TP1 at least {min_tp1_pts:.2f} points from entry "
+                         f"(current ATR≈{atr:.2f}, {C.MIN_TP1_ATR:g} ATR), or it will be rejected for retry.")
+        if extra:
+            parts.append("[Auxiliary Microstructure Data (order flow / options / depth / volume profile — reference only)]\n" + extra)
+        if include_flow:
+            pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS, lang="en")
+            if pv_txt:
+                parts.append(f"[Primary {base} Recent Swings vs. CVD (indices match table below — reference only)]\n" + pv_txt)
+        parts.append(f"[Primary Timeframe {base} (0 = latest)]\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow, lang="en"))
+        return system, "\n\n".join(parts)
+
     seed_block = (
         f"\n\n【核心参考资料（当前重点周期：{cycle}；若结构切换请在 cycle 字段如实上报五类之一）】\n"
-        + focused_seed(cycle)
+        + focused_seed(cycle, "zh")
         if C.FOCUSED_CYCLE_SEED else
-        "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + all_seed()
+        "\n\n【全部参考资料（五个周期都在，自己判断当前是哪个）】\n" + all_seed("zh")
     )
     sys_body = DECIDE_SYSTEM.replace("H1", high).replace("M15", base).replace("{MIN_TP1_ATR}", f"{C.MIN_TP1_ATR:g}")
     if getattr(C, "RR_POLICY", "preserve_sl") == "preserve_sl":
@@ -403,8 +601,6 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
     # 3) 动态区（持仓状态 → 动态 ATR 硬性要求 → 辅助数据 → CVD 波段 → 最新周期 K 线）
     if cards_text:
         parts.append("【历史案例：按动作相对不动的模拟净差评估，不把整局盈亏归给单步。旧例贡献未知；各步净差不可相加，也不保证重现。】\n" + cards_text)
-    m15_close = int(ctx["time"].iloc[-1]) + base_sec
-    h1 = h1_text(m15_close, include_flow=include_flow)
     if h1:
         parts.append(f"【大周期 {high}（已收盘，定大方向；0=最新已收盘的K线）】\n" + h1)
     parts.append("【当前持仓/挂单状态】\n" + state_text)
@@ -415,17 +611,27 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
     if extra:      # 辅助数据放在最新 K 线之前，最新行情仍然在最底部（注意力最高的位置）
         parts.append("【辅助数据（订单流/期权/挂单墙/成交量分布，参考，不是规则）】\n" + extra)
     if include_flow:
-        pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS)
+        pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS, lang="zh")
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
-    parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow))
+    parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow, lang="zh"))
     user = "\n\n".join(parts)
     return system, user
 
 
-def state_to_text(state) -> str:
+def state_to_text(state, *, lang: str | None = None) -> str:
+    is_en = C.get_prompt_lang(lang) == "en"
     if state.position is not None:
         p = state.position
+        if is_en:
+            text = (f"Position: {p.side} entry={p.entry:.2f} sl={p.sl:.2f} "
+                    f"tp1={p.tp1:.2f} tp2={p.tp2:.2f} "
+                    f"{'(TP1 half closed, SL locked, only TP2 may extend)' if p.half_closed else '(SL locked, only TP1/TP2 may extend)'}")
+            if state.pending is not None and state.pending.side != p.side:
+                o = state.pending
+                text += (f"\nReverse-exit pending: {o.kind} {o.side} trigger={o.entry:.2f} "
+                         "(flattens position on hit without reversing; use cancel or replace to update)")
+            return text
         text = (f"持仓: {p.side} 入场{p.entry:.2f} 止损{p.sl:.2f} "
                 f"tp1={p.tp1:.2f} tp2={p.tp2:.2f} "
                 f"{'(TP1已平半仓，止损锁定，只能延伸TP2)' if p.half_closed else '(止损锁定，只能延伸TP1或TP2)'}")
@@ -436,6 +642,9 @@ def state_to_text(state) -> str:
         return text
     if state.pending is not None:
         o = state.pending
+        if is_en:
+            return (f"Pending order: {o.kind} {o.side} entry={o.entry:.2f} sl={o.sl:.2f} "
+                    f"tp1={o.tp1:.2f} tp2={o.tp2:.2f}")
         return (f"挂单: {o.kind} {o.side} 入场{o.entry:.2f} 止损{o.sl:.2f} "
                 f"tp1={o.tp1:.2f} tp2={o.tp2:.2f}")
-    return "空仓，无挂单。"
+    return "Flat, no pending order." if is_en else "空仓，无挂单。"

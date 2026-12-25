@@ -1,0 +1,51 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+02 Using the 20-Bar Exponential Moving Average (EMA20)
+
+Topic: How the 20-bar Exponential Moving Average (20EMA / EMA20) is used inside Al Brooks' Price Action framework. All four Brooks books display the 20EMA on charts (though Brooks notes any reasonable moving average works). This guide covers what EMA20 represents, how it behaves across trends, channels, trading ranges, and spikes, what to check bar by bar, and common pitfalls.
+
+1. What EMA20 Represents
+EMA20 is a smoothed reference line plotted directly over price that acts as dynamic support/resistance and a gauge of trend strength. It is not a standalone mechanical signal — straight trend lines and trend channel lines often give cleaner signals (Trading Price Action Trends). In short: price location relative to EMA20 and the slope of EMA20 quickly summarize who controls the market.
+
+2. In Trends
+- In strong trends, price stays predominantly on one side of EMA20: in a strong bull trend, pullbacks frequently stall near EMA20 and get bought; in a strong bear trend, bounces stall near EMA20 and get sold.
+- Pullbacks to EMA20 offer high-probability with-trend entries (e.g., a High 2 buy pullback near EMA20 in a bull trend).
+- 20 Moving Average Gap Bars ("20 Gap Bar"): when 20 or more consecutive bars remain completely away from EMA20 without touching it, the trend is very strong; the first pullback that finally touches EMA20 usually produces a high-probability with-trend entry that tests the prior trend extreme.
+- Closes relative to EMA20 align with Always-In direction: failing to produce two consecutive closes on the opposite side of EMA20 usually means the prevailing trend is still intact. Brooks also notes that in very strong trends, aggressive with-trend traders buy the close of the first bear bar closing below EMA20 (bull trend) or sell the close of the first bull bar closing above EMA20 (bear trend).
+
+3. In Channels
+- Price touches and occasionally pierces EMA20 inside channels. Brooks tracks trend weakening via a progressive sequence: (1) a bar touches EMA20, (2) a bar closes across EMA20, (3) an entire bar forms completely on the opposite side of EMA20 (moving average gap bar) — signaling increasing odds of a trading range or major reversal attempt.
+- Pullback depth vs. EMA20 measures channel tightness: tight channels have shallow pullbacks that rarely reach EMA20; broad channels repeatedly cross EMA20, showing two-sided trading and more balanced strength.
+
+4. In Trading Ranges
+- Inside a trading range, EMA20 flattens out (nearly horizontal slope) and price whipsaws back and forth across it.
+- Here EMA20 has almost no support/resistance value — do not treat every EMA crossover as a directional signal. Wait for a clear breakout that restores directional slope before using trend-style EMA logic.
+
+5. In Spikes
+- During a bull or bear spike, price rapidly separates from EMA20 with almost no pullbacks.
+- Extended distance from EMA20 often leads to a mean-reversion pullback (the origin of the 20 Gap Bar setup), but the first touch of EMA20 typically draws with-trend traders testing the spike extreme rather than triggering an immediate full reversal.
+- Do not fade a spike solely because price is "far from EMA20"; most spikes are tested and exceeded before reversing.
+
+6. Bar-by-Bar EMA20 Checklist
+1. Which side of EMA20 did this bar close on, and how far away?
+2. Did price just pull back to EMA20 (potential with-trend setup)?
+3. Is EMA20 sloping up (bullish), down (bearish), or flat (trading range)?
+4. How many consecutive bars have stayed off EMA20? Near or above 20 signals strong trend inertia.
+5. Have there been two consecutive closes on the opposite side of EMA20 (possible weakening of Always-In bias)?
+6. Does EMA20 overlap with a horizontal support/resistance zone or prior swing high/low? Confluence strengthens the level.
+
+7. Common Pitfalls
+- Treating EMA20 as guaranteed support/resistance — it gets pierced routinely, especially in ranges.
+- Fading a strong trend just because price looks "overextended" from EMA20; distance implies possible pullback, not reversal.
+- Trading whipsaw crosses while EMA20 is flat in a trading range.
+
+8. Quantitative Benchmarks from Brooks
+- Period: 20-bar EMA across Brooks' four books.
+- 20 Gap Bars: ≥20 consecutive bars without touching EMA20 indicates strong trend momentum.
+- Probability vocabulary in Brooks: "likely / probably / usually" = at least 60%; "unlikely" = at most 40%.
+
+Sources
+- Al Brooks, Trading Price Action Trends (Glossary: EMA, moving average gap bar, 20 moving average gap bars, probability terminology).
+- Al Brooks, Trading Price Action Reversals (Figures 4.8–4.10: spike tests, consecutive closes across EMA).
+- Al Brooks, Trading Price Action Trading Ranges (trend-weakening progression across EMA).
+- Al Brooks, Reading Price Charts Bar by Bar (two consecutive closes across EMA).

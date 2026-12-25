@@ -60,12 +60,67 @@ TICK_PRICE_SCALE = 100.0        # tick 里的 bid_p/ask_p 要除以这个数
 
 # 产物路径
 SEED_DIR = ROOT / "knowledge" / "seed"
+SEED_EN_DIR = ROOT / "knowledge" / "seed_en"
 CARDS_DIR = ROOT / "knowledge" / "cards"
 EPISODES_DIR = ROOT / "episodes"
 EPISODES_CSV = ROOT / "episodes.csv"
 
-# 市场周期（五类）
+# 提示词与种子知识库语言："zh"（中文，兼容默认）或 "en"（英文 Al Brooks 种子库）
+def _norm_lang(val: str | None, default: str = "zh") -> str:
+    s = (val or "").strip().lower()
+    if s in ("en", "en-us", "en_us", "english"):
+        return "en"
+    if s in ("zh", "zh-cn", "zh_cn", "chinese"):
+        return "zh"
+    return default
+
+
+PROMPT_LANG = _norm_lang(os.environ.get("PROMPT_LANG", "zh"), default="zh")
+
+
+def get_prompt_lang(lang: str | None = None) -> str:
+    """返回当前生效的提示词语言（'en' 或 'zh'）。"""
+    if lang is not None:
+        return _norm_lang(lang, default=PROMPT_LANG)
+    return _norm_lang(PROMPT_LANG, default="zh")
+
+
+# 市场周期（五类，规范内部键）
 CYCLES = ["极速上涨", "极速下跌", "上涨通道", "下跌通道", "震荡区间"]
+CYCLE_EN = {
+    "极速上涨": "Bull Spike",
+    "极速下跌": "Bear Spike",
+    "上涨通道": "Bull Channel",
+    "下跌通道": "Bear Channel",
+    "震荡区间": "Trading Range",
+}
+_CYCLE_ALIASES = {
+    **{c.lower(): c for c in CYCLES},
+    **{en.lower(): zh for zh, en in CYCLE_EN.items()},
+    **{en.lower().replace(" ", "_"): zh for zh, en in CYCLE_EN.items()},
+    **{en.lower().replace(" ", "-"): zh for zh, en in CYCLE_EN.items()},
+    "bull_breakout": "极速上涨",
+    "bear_breakout": "极速下跌",
+    "spike_up": "极速上涨",
+    "spike_down": "极速下跌",
+    "range": "震荡区间",
+}
+
+
+def normalize_cycle(value: str | None) -> str | None:
+    """将中英文周期名统一映射回规范内部键（CYCLES）；无法识别返回 None。"""
+    if not isinstance(value, str):
+        return None
+    key = " ".join(value.strip().lower().split())
+    return _CYCLE_ALIASES.get(key)
+
+
+def cycle_label(cycle: str, lang: str | None = None) -> str:
+    """按目标语言返回周期展示名称。"""
+    canon = normalize_cycle(cycle) or cycle
+    if get_prompt_lang(lang) == "en":
+        return CYCLE_EN.get(canon, canon)
+    return canon
 
 # ---- 周期配置 ----
 # 当前周期(主图,逐根决策) 与 大周期(定方向) 的秒数。

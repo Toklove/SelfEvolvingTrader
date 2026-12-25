@@ -1,0 +1,59 @@
+[Reference guide only — not hard rules. You may deviate whenever chart structure justifies it.]
+
+Regime: Bull Channel
+Topic: Upward-sloping price progression roughly bounded below by a rising trend line and above by a rising trend channel line, advancing with recurring pullbacks. Covers tight/micro/broad channels, High 1 / High 2 (H1/H2) pullback entries, wedges, trend channel line overshoots, and how bull channels end.
+
+1. Definition
+A Bull Channel is an "upward-sloping trading range": buyers hold a persistent edge, pushing price to higher highs and higher lows with pullbacks between legs. It is framed by an ascending trend line beneath the lows and a trend channel line across the highs. Bull channels can appear inside larger bull trends, inside trading ranges, as bear flags in bear trends, or at major bottom reversals. What matters most is whether highs/lows keep stepping up and counter-trend shorts struggle to profit.
+
+2. Recognition Signals
+1. Rising trend line connecting two higher lows below price, with a parallel/angled trend channel line across the intervening high.
+2. Lines may be parallel, converging (rising wedge — often a reversal pattern), or diverging.
+3. Channels are rarely obvious at birth; they usually become drawable once two legs up pull back, the pullback fails, and a third leg starts.
+4. Tight Bull Channel: narrow band with shallow pullbacks lasting only 1–3 bars — very strong bull trend.
+5. Bull Micro Channel: extreme form of tight channel where almost every bar's low stays at or above the prior bar's low for 10+ bars with virtually no pullbacks.
+6. Broad Bull Channel ("Stairs"): at least three large swings with higher highs and higher lows, where pullbacks frequently overlap prior breakout points — active two-sided trading with a mild bull edge.
+7. Tight channels are almost purely one-sided (buy only); broad channels have active two-sided trading.
+8. On a higher timeframe, a tight/micro bull channel often appears as a single bull spike, frequently followed by a wider channel ("Spike and Channel").
+9. EMA20 acts as dynamic support in strong channels, though trend lines/channel lines give cleaner structural signals.
+10. Steeper slope + narrower width = stronger channel.
+11. Pullbacks to the lower trend line attract with-trend buyers and short-covering; touches of the upper channel line attract profit-taking.
+12. Strong magnetic pull in tight channels: downward breaks often fail after 1–2 bars and snap right back up.
+
+3. Transitions & Ending Signals
+- Three outcomes for any channel break: successful continuation, failed breakout climax reversal, or sideways trading range.
+- Tight/Micro → Broader Channel: the broader channel often reaches a Measured Move based on the height of the initial tight leg.
+- Rising channels act as bear flags in larger context: roughly 75% of bull channels eventually break downward into a trading range or reversal (often testing the channel origin).
+- Wedge Top (three pushes up with converging lines): commonly reverses downward for at least two legs.
+- Trend channel line overshoot and reversal (especially a second overshoot) is a classic reversal trigger.
+- Shrinking Stairs in a broad channel (each new breakout travels fewer points than the last) signals fading momentum and often leads to a two-legged reversal breaking the trend line.
+
+4. Tactical Approach
+Favor With-Trend (Long):
+- Stop Orders (`place_stop`): In tight/strong bull channels, place buy stops 1 tick above pullback signal bars (H1 = first bar breaking above a prior bar's high during a pullback; H2 = second attempt after a brief lower high). Prefer stop entries so momentum confirms your direction.
+- Signal Bar: Strong bull trend bar closing near its high, or clean bull bar with lower tail at the trend line / EMA20.
+- Stop-Loss: Typically beyond the signal bar low or the pullback swing low.
+- Targets: Measured Move based on the tight spike/leg height, or prior swing highs / upper channel line in broader channels.
+- Counter-Trend Shorts: Only after a clear trend-line break plus a lower high or major trend reversal setup, or a clear second overshoot-and-reversal at the upper channel line. Never fight a tight bull channel early.
+
+5. Common Traps & Failure Modes
+- Shorting too early inside a bull channel: a 1–2 bar dip below a micro channel is usually profit-taking that gets bought immediately.
+- Treating the first micro-channel break as a full reversal before seeing a lower high / breakout-pullback failure.
+- Buying into a late bull trap right at an exhaustive wedge top / shrinking stairs.
+- Anchoring a channel line to an isolated outlier wick when all other swings align cleanly elsewhere.
+
+6. Bar-by-Bar Questions
+1. Where are the lower trend line and upper channel line? Is price near support, midline, or resistance?
+2. Is this a tight/micro channel (strong, shallow pullbacks) or a broad channel (two-sided, overlapping)?
+3. Is the closed bar an H1 or H2 pullback buy setup with a strong bull signal bar?
+4. If price dipped below the trend line, is it quick profit-taking (1–2 bars) or structural reversal follow-through?
+5. Did price overshoot and reverse at the upper channel line? Is it a wedge top or shrinking stairs?
+
+7. Reference Figures from Brooks
+- Tight channel pullbacks: ~1–3 bars.
+- Micro channels can run 10+ bars; micro trend lines ~2–10 bars (extending beyond ~10 bars raises odds of a tradable pullback soon).
+- Broad channel counter-breakout often targets the channel's origin (~75% eventual downside break from bull channels).
+- "Likely / probably / usually" = ≥60%; "unlikely" = ≤40%.
+
+Sources
+- Al Brooks, Trading Price Action Trends (Ch. 14 Trend Channel Lines, Ch. 15 Channels, Ch. 16 Micro Channels, Ch. 26 Stairs: Broad Channel Trend).

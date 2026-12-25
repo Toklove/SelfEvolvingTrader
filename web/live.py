@@ -1154,6 +1154,8 @@ class LiveEngine:
                 C.RR_POLICY = s["rr_policy"]
             if "focused_seed" in s:
                 C.FOCUSED_CYCLE_SEED = bool(s["focused_seed"])
+            if "prompt_lang" in s and str(s["prompt_lang"]).strip().lower() in ("en", "zh"):
+                C.PROMPT_LANG = str(s["prompt_lang"]).strip().lower()
             if "card_max_prompt_chars" in s:
                 C.CARD_MAX_PROMPT_CHARS = max(0, int(s["card_max_prompt_chars"]))
             if "spread_bps" in s:
@@ -1173,6 +1175,7 @@ class LiveEngine:
                 "atr_mult": C.ATR_MULT, "min_tp1_atr": C.MIN_TP1_ATR,
                 "cards_per_side": C.CARDS_PER_SIDE, "feishu_webhook_url": self.feishu_webhook_url,
                 "rr_policy": C.RR_POLICY, "focused_seed": C.FOCUSED_CYCLE_SEED,
+                "prompt_lang": C.get_prompt_lang(),
                 "card_max_prompt_chars": C.CARD_MAX_PROMPT_CHARS,
                 "spread_bps": C.SPREAD_BPS, "slippage_bps": C.SLIPPAGE_BPS,
                 "commission_bps": C.COMMISSION_BPS}
@@ -1199,6 +1202,7 @@ class LiveEngine:
             "cards_per_side": C.CARDS_PER_SIDE, "min_tp1_retry": C.MAX_TP1_RETRY,
             "rr_policy": C.RR_POLICY,
             "focused_seed": C.FOCUSED_CYCLE_SEED,
+            "prompt_lang": C.get_prompt_lang(),
             "card_max_prompt_chars": C.CARD_MAX_PROMPT_CHARS,
             "spread_bps": C.SPREAD_BPS,
             "slippage_bps": C.SLIPPAGE_BPS,
@@ -1237,6 +1241,11 @@ class LiveEngine:
                 C.RR_POLICY = pol; changed.append("止损策略")
             if "focused_seed" in body:
                 C.FOCUSED_CYCLE_SEED = bool(body["focused_seed"]); changed.append("精简Seed")
+            if "prompt_lang" in body:
+                pl = str(body["prompt_lang"]).strip().lower()
+                if pl not in ("en", "zh"):
+                    return {"ok": False, "error": "无效的提示词语言（仅支持 en / zh）"}
+                C.PROMPT_LANG = pl; changed.append("Prompt语言")
             if "card_max_prompt_chars" in body:
                 C.CARD_MAX_PROMPT_CHARS = max(0, int(body["card_max_prompt_chars"])); changed.append("经验卡字数上限")
             if "spread_bps" in body:
