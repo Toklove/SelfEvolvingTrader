@@ -35,7 +35,7 @@ class BinanceAdapter:
         )
 
     def get_account(self) -> NormalizedAccount:
-        a = self.inner.get_account()
+        a = self.inner.get_account_summary()
         return NormalizedAccount(
             exchange=self.exchange_id,
             mode=self.mode,
@@ -60,22 +60,28 @@ class BinanceAdapter:
                     price: float | None = None, reduce_only: bool = False,
                     client_order_id: str = "") -> NormalizedOrder:
         sym = normalize_perp_symbol(symbol, self.exchange_id)
+        order_type_upper = order_type.upper()
         params: dict[str, Any] = {
             "symbol": sym,
             "side": "BUY" if side.lower() == "buy" else "SELL",
-            "type": order_type.upper(),
+            "type": order_type_upper,
             "quantity": f"{qty:g}",
         }
         if price is not None:
-            params["price"] = f"{price:g}"
+            if order_type_upper in BINANCE._ALGO_ORDER_TYPES:
+                params["stopPrice"] = f"{price:g}"
+            else:
+                params["price"] = f"{price:g}"
         if reduce_only:
             params["reduceOnly"] = "true"
         if client_order_id:
             params["newClientOrderId"] = client_order_id
-        raw = self.inner.request("POST", "/fapi/v1/order", params)
+        # 条件单必须走 Algo Order API (/fapi/v1/algoOrder)，否则币安会返回 -4120
+        raw = self.inner.place_order(params)
+        order_id = raw.get("algoId") if raw.get("algoId") is not None else raw.get("orderId", "")
         return NormalizedOrder(
-            exchange=self.exchange_id, symbol=sym, order_id=str(raw.get("orderId", "")),
-            side=side.lower(), order_type=order_type.upper(), qty=qty, price=price,
+            exchange=self.exchange_id, symbol=sym, order_id=str(order_id or ""),
+            side=side.lower(), order_type=order_type_upper, qty=qty, price=price,
             reduce_only=reduce_only, raw=raw,
         )
 
@@ -269,9 +275,27 @@ class BybitLinearAdapter:
         sym = normalize_perp_symbol(symbol, self.exchange_id)
         res = self._request("GET", "/v5/position/list", {"category": "linear", "symbol": sym})
         rows = res.get("list") or []
-        if not rows or float(rows[0].get("size", 0.0) or 0.0) <= 0:
+        match = next(
+            (r for r in rows if isinstance(r, dict)
+             and str(r.get("symbol", "")).upper() == sym.upper()
+             and float(r.get("size", 0.0) or 0.0) > 0),
+            None,
+        )
+        if match is None:
+            match = next(
+                (r for r in rows if isinstance(r, dict)
+                 and str(r.get("symbol", "")).upper() == sym.upper()),
+                None,
+            )
+        if match is None:
+            match = next(
+                (r for r in rows if isinstance(r, dict)
+                 and float(r.get("size", 0.0) or 0.0) > 0),
+                None,
+            )
+        if not match or float(match.get("size", 0.0) or 0.0) <= 0:
             return NormalizedPosition(self.exchange_id, sym, "flat", 0.0, 0.0, 0.0)
-        p = rows[0]
+        p = match
         side = "buy" if str(p.get("side", "")).lower() == "buy" else "sell"
         return NormalizedPosition(
             exchange=self.exchange_id, symbol=sym, side=side,
@@ -326,6 +350,7 @@ class HyperliquidAdapter:
     """
 
     exchange_id = "hyperliquid"
+    supports_testnet = False
     TESTNET_BASE = "https://api.hyperliquid-testnet.xyz"
     LIVE_BASE = "https://api.hyperliquid.xyz"
 
@@ -405,9 +430,20 @@ class HyperliquidAdapter:
             "grouping": "na",
         }
         res = self._signed_action(action)
-        oid = str((((res or {}).get("response") or {}).get("data") or {}).get("statuses", [{}])[0])
+        statuses = (((res or {}).get("response") or {}).get("data") or {}).get("statuses") or [{}]
+        status = statuses[0] if statuses else {}
+        oid = None
+        if isinstance(status, dict):
+            oid = status.get("oid")
+            if oid is None and isinstance(status.get("resting"), dict):
+                oid = status["resting"].get("oid")
+            if oid is None and isinstance(status.get("filled"), dict):
+                oid = status["filled"].get("oid")
+            if oid is None and isinstance(status.get("error"), str):
+                oid = None
+        oid_str = str(oid) if oid is not None else ""
         return NormalizedOrder(
-            exchange=self.exchange_id, symbol=coin, order_id=oid,
+            exchange=self.exchange_id, symbol=coin, order_id=oid_str,
             side=side.lower(), order_type=order_type.upper(), qty=qty, price=price,
             reduce_only=reduce_only, raw=res if isinstance(res, dict) else {"raw": res},
         )
@@ -431,10 +467,14 @@ class HyperliquidAdapter:
 
 
 EXCHANGE_REGISTRY = [
-    {"id": "binance", "name": "Binance USDT-M Futures", "testnet": True, "live": True, "type": "CEX"},
-    {"id": "okx", "name": "OKX V5 Perpetual Swap", "testnet": True, "live": True, "type": "CEX"},
-    {"id": "bybit", "name": "Bybit V5 Linear Perpetual", "testnet": True, "live": True, "type": "CEX"},
-    {"id": "hyperliquid", "name": "Hyperliquid Perpetual DEX", "testnet": True, "live": True, "type": "DEX"},
+    {"id": "binance", "name": "Binance USDT-M Futures", "testnet": True, "live": True,
+     "type": "CEX", "execution_wired": True},
+    {"id": "okx", "name": "OKX V5 Perpetual Swap", "testnet": True, "live": True,
+     "type": "CEX", "execution_wired": False, "status": "adapter_only"},
+    {"id": "bybit", "name": "Bybit V5 Linear Perpetual", "testnet": True, "live": True,
+     "type": "CEX", "execution_wired": False, "status": "adapter_only"},
+    {"id": "hyperliquid", "name": "Hyperliquid Perpetual DEX", "testnet": False, "live": True,
+     "type": "DEX", "execution_wired": False, "status": "adapter_only"},
 ]
 
 
