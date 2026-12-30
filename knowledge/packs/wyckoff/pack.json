@@ -2,9 +2,58 @@
   "id": "wyckoff",
   "name": "Wyckoff Market Cycles",
   "name_zh": "威科夫量价周期 (Wyckoff)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Self-Evolving Trader",
   "description": "Accumulation, Markup, Distribution, Markdown, Springs, Upthrusts (UTAD), Sign of Strength (SOS), and Effort vs. Result volume analysis.",
   "description_zh": "吸筹、拉升、派发、下跌、弹簧效应 (Spring)、上冲回落 (UTAD)、强势信号 (SOS) 与努力与结果量价分析。",
-  "tags": ["wyckoff", "vsa", "volume", "spring", "utad"]
+  "tags": [
+    "wyckoff",
+    "vsa",
+    "volume",
+    "spring",
+    "utad"
+  ],
+  "system_role": {
+    "en": "Wyckoff Market Cycles (Volume Spread Analysis) trading analyst",
+    "zh": "威科夫量价周期（Wyckoff / VSA）交易分析师"
+  },
+  "regime_labels": {
+    "en": {
+      "trend_up": "Markup",
+      "trend_down": "Markdown",
+      "range": "Accumulation-Reaccumulation Range",
+      "climax": "Buying-Selling Climax",
+      "breakout": "Sign of Strength-Weakness"
+    },
+    "zh": {
+      "trend_up": "拉升阶段",
+      "trend_down": "下跌阶段",
+      "range": "吸筹-再吸筹区间",
+      "climax": "买入-卖出高潮",
+      "breakout": "强势-弱势信号"
+    }
+  },
+  "entry_checklist": {
+    "en": [
+      "Classify the Wyckoff phase first: Accumulation/Reaccumulation range vs. Markup, Distribution vs. Markdown.",
+      "Look for effort vs. result divergence: wide spread with weak close on high volume, or narrow spread on shrinking volume at support.",
+      "Spring / UTAD reversals need a swift close back inside the range plus confirming delta/CVD absorption before entry.",
+      "SOS/SOW breakouts followed by LPS/LPSY pullbacks on declining volume are preferred with-trend stop entries.",
+      "Place structural SL beyond the Spring low / UTAD high / LPS swing extreme; do not chase mid-range Phase B chop.",
+      "Project cause-and-effect range height (measured move) for TP1/TP2 targets and skip when volume/CVD gives no edge."
+    ],
+    "zh": [
+      "先判定威科夫阶段：吸筹/再吸筹区间对拉升，派发区间对下跌。",
+      "观察努力与结果背离：高量宽幅却弱收，或支撑处缩量窄幅止跌。",
+      "Spring / UTAD 反转必须快速收回区间内部并伴随同向净量/CVD 吸收确认后再入场。",
+      "SOS / SOW 突破后的缩量回踩（LPS / LPSY）是首选顺势突破单位置。",
+      "结构止损放在 Spring 低点 / UTAD 高点 / LPS 摆动极值外侧；不在 B 阶段区间中部追单。",
+      "用区间高度测量移动（cause & effect）设置 TP1/TP2；量价无优势时保持 hold/skip。"
+    ]
+  },
+  "rule_hints": {
+    "preferred_rr": 1.5,
+    "style_notes_en": "Respect effort-versus-result volume/CVD clues at range boundaries; demand confirmation before fading a Spring or UTAD.",
+    "style_notes_zh": "重视区间边界的努力与结果量价/CVD 线索；Spring 或 UTAD 必须确认收回后才顺势介入。"
+  }
 }

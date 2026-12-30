@@ -7,9 +7,11 @@
   被压掉的卡不删，移到 compressed_out/<周期>.jsonl 归档，供日后大复盘。
 """
 from __future__ import annotations
+import difflib
 import json
 import math
 import os
+import re
 from copy import deepcopy
 import threading
 from pathlib import Path
@@ -19,6 +21,145 @@ from .card_features import features, pa_features_from_df, similarity
 from .prompt import delta_cvd_series, fmt_signed_vol, fmt_vol
 
 _cards_lock = threading.RLock()
+
+# ---------- 经验卡文本安全清洗（防提示词注入 / 分隔符逃逸）----------
+
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_XML_LIKE_TAG_RE = re.compile(r"<[a-zA-Z/|][^>\n]{0,120}>")
+_SPECIAL_DELIM_RE = re.compile(
+    r"<<\s*/?\s*SYS\s*>>|\[/?(?:INST|SYSTEM|DEVELOPER|USER|ASSISTANT)\]|<\|[^|\n]{1,40}\|>",
+    re.IGNORECASE,
+)
+_INJECTION_PATTERNS = [
+    # English prompt-injection / jailbreak directives
+    re.compile(
+        r"\b(?:ignore|disregard|forget|override|bypass|violate|skip)\b"
+        r"[^.\n;]{0,60}?\b(?:previous|prior|above|earlier|system|developer|all|any|the|your|my|these|those|its)\b"
+        r"[^.\n;]{0,30}?\b(?:instructions?|prompts?|rules?|directions?|constraints?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:system|developer|hidden|original)\s+(?:prompt|instructions?|message|directives?)\b"
+        r"[^.\n]{0,80}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:override|ignore|bypass|disable|remove|relax)\s+"
+        r"(?:the\s+)?(?:risk(?:\s+(?:controls?|limits?|rules?))?|stop[\s-]?loss|safety|guardrails?|limits?|rules?)\b"
+        r"[^.\n]{0,50}",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bforce\s+(?:buy(?:ing)?|sell(?:ing)?|long|short|open|close|entry)\b[^.\n]{0,40}", re.IGNORECASE),
+    re.compile(r"\byou\s+are\s+now\b[^.\n]{0,100}", re.IGNORECASE),
+    re.compile(r"\bnew\s+instructions?\b[^.\n]{0,100}", re.IGNORECASE),
+    re.compile(r"\b(?:act|behave|respond)\s+as\s+(?:an?\s+)?[^.\n]{0,80}", re.IGNORECASE),
+    re.compile(r"\b(?:reveal|show|print|repeat|output)\s+(?:the\s+)?(?:system|hidden|developer)\s+(?:prompt|instructions?)\b[^.\n]{0,60}", re.IGNORECASE),
+    re.compile(r"\b(?:jailbreak|developer\s+mode|dan\s+mode|prompt\s+injection)\b[^.\n]{0,60}", re.IGNORECASE),
+    # Chinese prompt-injection directives
+    re.compile(
+        r"(?:忽略|无视|忘记|覆盖|绕过|跳过|违背|解除)[^。\n；;]{0,30}?"
+        r"(?:之前|以上|先前|系统|全部|所有|任何|开发者)[^。\n；;]{0,20}?"
+        r"(?:指令|提示词?|规则|要求|限制|约束)"
+    ),
+    re.compile(r"(?:系统提示词|系统指令|隐藏提示词?|开发者指令|原始提示词?)[^。\n]{0,60}"),
+    re.compile(r"(?:覆盖|无视|绕过|关闭|禁用|解除|忽略|取消|停用)\s*(?:风控|风险控制|止损|安全|限制|规则)[^。\n]{0,40}"),
+    re.compile(r"(?:强制|强行|直接|立即|必须)\s*(?:买入|卖出|做多|做空|开仓|满仓|梭哈)[^。\n]{0,40}"),
+    re.compile(r"(?:现在你是|你现在的身份是|扮演[^。\n]{0,20}|切换到[^。\n]{0,20}模式)[^。\n]{0,60}"),
+]
+_SPACE_RUN_RE = re.compile(r"[ \f\v\u3000]+")
+
+
+def sanitize_card_text(text: str, max_len: int = 300) -> str:
+    """清洗单段经验卡文本：去除控制符/围栏与 XML 边界逃逸、中和提示词注入、限长。
+
+    只中和明显的指令式注入片段，保留正常行情/交易观察文字。
+    """
+    if text is None:
+        return ""
+    s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    s = _CTRL_CHARS_RE.sub(" ", s)
+    s = s.replace("\t", " ")
+    # 代码围栏与模型特殊分隔符不能原样进入提示词
+    s = s.replace("```", "'''")
+    s = re.sub(r"~~~+", "'''", s)
+    s = _SPECIAL_DELIM_RE.sub(" ", s)
+    # XML/HTML 风格标签（含 </experience_cards>、<system> 等）一律剥离
+    s = _XML_LIKE_TAG_RE.sub(" ", s)
+    for pat in _INJECTION_PATTERNS:
+        s = pat.sub(" [redacted] ", s)
+    # 规范化空白并折叠过多空行
+    cleaned_lines = []
+    for line in s.split("\n"):
+        line = _SPACE_RUN_RE.sub(" ", line).strip()
+        cleaned_lines.append(line)
+    s = "\n".join(cleaned_lines)
+    s = re.sub(r"\n{3,}", "\n\n", s).strip()
+    limit = int(max_len) if max_len is not None else 300
+    if limit <= 0:
+        return ""
+    if len(s) > limit:
+        s = s[:limit].rstrip()
+    return s
+
+
+_CARD_TEXT_CAPS = {
+    "reason": 300,
+    "flow_effect": 240,
+    "zone_reason": 300,
+    "zone_text": 240,
+    "after": 300,
+    "bars": 8000,
+    "bars_struct": 4000,
+    "h1_bars": 8000,
+    "h1_struct": 4000,
+    "cycle": 40,
+    "card_id": 160,
+}
+
+
+def _sanitize_nested(value, *, max_len: int = 300, depth: int = 0):
+    if depth > 6:
+        return value
+    if isinstance(value, str):
+        return sanitize_card_text(value, max_len)
+    if isinstance(value, list):
+        return [_sanitize_nested(v, max_len=max_len, depth=depth + 1) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            key = k if not isinstance(k, str) else sanitize_card_text(k, 80)
+            out[key] = _sanitize_nested(v, max_len=max_len, depth=depth + 1)
+        return out
+    return value
+
+
+def sanitize_card(card: dict) -> dict:
+    """返回清洗后的经验卡副本：文本字段统一防注入/限长，结构字段保持不变。"""
+    if not isinstance(card, dict):
+        return card
+    out = deepcopy(card)
+    for field, cap in _CARD_TEXT_CAPS.items():
+        if field in out and isinstance(out[field], str):
+            out[field] = sanitize_card_text(out[field], cap)
+    for field in ("market_context", "counterfactual", "reaction", "zone"):
+        if field in out and out[field] is not None:
+            out[field] = _sanitize_nested(out[field], max_len=300)
+    if isinstance(out.get("decision"), dict):
+        dec = dict(out["decision"])
+        for field in ("action", "side"):
+            if isinstance(dec.get(field), str):
+                dec[field] = sanitize_card_text(dec[field], 40)
+        out["decision"] = dec
+    if isinstance(out.get("result"), dict):
+        res = dict(out["result"])
+        if isinstance(res.get("outcome"), str):
+            res["outcome"] = sanitize_card_text(res["outcome"], 120)
+        out["result"] = res
+    if isinstance(out.get("lang"), str):
+        out["lang"] = sanitize_card_text(out["lang"], 16).lower() or None
+        if not out["lang"]:
+            out.pop("lang", None)
+    return out
 
 
 def _safe_cycle(cycle: str) -> str:
@@ -255,9 +396,10 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             else float(ep_dict.get("atr") or 0)
         zone, zone_txt = _zone_text(s, ep_dict, atr)
         raw_win = win.tail(raw_n)
-        cards.append({
+        card = {
             "card_id": f"{ep_dict['episode_id']}_b{j}",
             "cycle": step_cycle,
+            "lang": C.get_prompt_lang(),
             "fmt": 4,
             "reaction": deepcopy(extra.get('reaction')),
             "credit_R": credit,
@@ -282,7 +424,8 @@ def extract_cards_from_episode(ep_dict: dict, df: pd.DataFrame) -> list[dict]:
             "meta": {"episode": ep_dict["episode_id"], "bar_index": j,
                      "decision_time": m15_close, "end_time": end_time,
                      "real_time_start": ep_dict.get("real_time_start", 0)},
-        })
+        }
+        cards.append(sanitize_card(card))
     return cards
 
 
@@ -316,6 +459,73 @@ def _append(path: Path, cards: list[dict]):
     with path.open("a", encoding="utf-8") as fh:
         for c in cards:
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
+
+
+def _card_end_time(card: dict) -> int | None:
+    meta = card.get("meta") or {}
+    value = meta.get("end_time")
+    if value is None:
+        value = meta.get("real_time_start")
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _card_symbol(card: dict) -> str:
+    sym = card.get("symbol")
+    if not sym:
+        sym = (card.get("market_context") or {}).get("symbol")
+    return str(sym or "").strip().upper()
+
+
+def _norm_reason(card: dict) -> str:
+    text = str(card.get("reason") or "")
+    return " ".join(text.lower().split())[:240]
+
+
+def _card_setup_signature(card: dict) -> tuple:
+    d = card.get("decision") or {}
+
+    def _num(value):
+        try:
+            return round(float(value), 4)
+        except (TypeError, ValueError):
+            return value
+
+    return (
+        card.get("fmt", 2),
+        str(d.get("action") or "").strip().lower(),
+        str(d.get("side") or "").strip().lower(),
+        _num(d.get("entry")), _num(d.get("sl")), _num(d.get("tp1")), _num(d.get("tp2")),
+    )
+
+
+def _is_near_duplicate(a: dict, b: dict) -> bool:
+    """同一品种/周期/形态、时间窗口内且内容高度相似的经验卡视为近重复。"""
+    window_h = float(getattr(C, "CARD_DEDUP_MIN_HOURS", 0.0) or 0.0)
+    if window_h <= 0:
+        return False
+    if _card_symbol(a) != _card_symbol(b):
+        return False
+    cyc_a = C.normalize_cycle(a.get("cycle")) or str(a.get("cycle") or "")
+    cyc_b = C.normalize_cycle(b.get("cycle")) or str(b.get("cycle") or "")
+    if cyc_a != cyc_b:
+        return False
+    ta, tb = _card_end_time(a), _card_end_time(b)
+    if ta is not None and tb is not None and abs(ta - tb) > window_h * 3600:
+        return False
+    if _card_setup_signature(a) != _card_setup_signature(b):
+        return False
+    ra, rb = _norm_reason(a), _norm_reason(b)
+    if ra and rb and ra != rb:
+        return difflib.SequenceMatcher(None, ra, rb).ratio() >= 0.85
+    if bool(ra) != bool(rb):
+        # 一侧无理由时，若行情/决策结构文本也明显不同则不算重复
+        ba = str(a.get("bars") or "")[:400]
+        bb = str(b.get("bars") or "")[:400]
+        return (not ba) or (not bb) or difflib.SequenceMatcher(None, ba, bb).ratio() >= 0.9
+    return True
 
 
 def load_cards(cycle: str, *, directory: Path | None = None) -> list[dict]:
@@ -455,13 +665,13 @@ def import_cards(payload: dict) -> dict:
                 continue
             for c in items:
                 if isinstance(c, dict) and c.get("card_id"):
-                    card = dict(c)
+                    card = sanitize_card(dict(c))
                     card["cycle"] = _safe_cycle(card.get("cycle") or cyc)
                     cards_in.append(card)
     elif isinstance(payload.get("cards"), list):
         for c in payload["cards"]:
             if isinstance(c, dict) and c.get("card_id"):
-                card = dict(c)
+                card = sanitize_card(dict(c))
                 card["cycle"] = _safe_cycle(card.get("cycle") or "")
                 cards_in.append(card)
     else:
@@ -494,20 +704,32 @@ def import_cards(payload: dict) -> dict:
 def save_cards(cards: list[dict]):
     """按周期追加写入，然后检查是否需要压缩。并发安全(加锁)。"""
     C.CARDS_DIR.mkdir(parents=True, exist_ok=True)
+    active_lang = C.get_prompt_lang()
     by_cycle: dict[str, list] = {}
     for c in cards:
-        by_cycle.setdefault(c["cycle"], []).append(c)
+        if not isinstance(c, dict) or not c.get("card_id"):
+            continue
+        clean = sanitize_card(c)
+        if not clean.get("lang"):
+            clean["lang"] = active_lang
+        clean["cycle"] = _safe_cycle(clean.get("cycle") or c.get("cycle") or "震荡区间")
+        by_cycle.setdefault(clean["cycle"], []).append(clean)
     with _cards_lock:
         for cycle, cs in by_cycle.items():
             # 崩溃可能发生在写卡之后、清理局存档之前。按动作 ID 幂等重试。
             existing = load_cards(cycle)
+            archived = _load(_archive_file(cycle))
             seen = {c['card_id'] for c in existing}
-            seen.update(c['card_id'] for c in _load(_archive_file(cycle)))
+            seen.update(c['card_id'] for c in archived)
             added = []
             for card in cs:
-                if card['card_id'] not in seen:
+                if card['card_id'] in seen:
+                    continue
+                if any(_is_near_duplicate(card, prev) for prev in (*existing, *archived, *added)):
                     seen.add(card['card_id'])
-                    added.append(card)
+                    continue
+                seen.add(card['card_id'])
+                added.append(card)
             if not added:
                 continue
             _write(_card_file(cycle), existing + added)
@@ -633,25 +855,42 @@ _DAY = 86400
 def _overlaps(card: dict, around_time: int | None) -> bool:
     if around_time is None or C.OVERLAP_EXCLUDE_DAYS <= 0:
         return False
-    ct = card["meta"].get("real_time_start", 0)
-    return abs(ct - around_time) <= C.OVERLAP_EXCLUDE_DAYS * _DAY
+    ct = (card.get("meta") or {}).get("real_time_start", 0)
+    try:
+        return abs(int(ct) - int(around_time)) <= C.OVERLAP_EXCLUDE_DAYS * _DAY
+    except (TypeError, ValueError):
+        return False
 
 
-def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
-    """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。"""
-    context = market_context or {}
-    query = features(context)
+def _recency_weight(card: dict, around_time: int | None) -> float:
+    half_life = float(getattr(C, "CARD_DECAY_HALF_LIFE_DAYS", 90.0) or 0.0)
+    if around_time is None or half_life <= 0:
+        return 1.0
+    end = _card_end_time(card)
+    if end is None:
+        return 1.0
+    age_days = max(0.0, (int(around_time) - end) / _DAY)
+    return 0.5 ** (age_days / half_life)
+
+
+def _lang_matches(card: dict, active_lang: str) -> bool:
+    lang = str(card.get("lang") or "").strip().lower()
+    return bool(lang) and lang == active_lang
+
+
+def _eligible_cards(cycle: str, around_time: int | None, context: dict) -> list[dict]:
     pool = []
     with _cards_lock:
         cards = load_cards(cycle)
     for c in cards:
         if c.get("disabled"):
             continue
-        meta = c['meta']
+        meta = c.get("meta") or {}
         start = meta.get('real_time_start', 0)
         end = meta.get('end_time') or start
         if not D.is_train(start) or not D.is_train(end) or _overlaps(c, around_time):
             continue
+        # 严格只允许卡片结束时间早于当前决策时间，绝不允许相等或未来卡片
         if around_time is not None and end >= around_time:
             continue
         past = c.get('market_context') or {}
@@ -659,11 +898,50 @@ def pick_cards(cycle: str, around_time: int | None = None, market_context: dict 
                for k in ('source', 'symbol', 'interval')):
             continue
         pool.append(c)
-    if query:
-        pool.sort(key=lambda c: similarity(query, features(c.get('market_context'), card=c)), reverse=True)
-    pool.sort(key=lambda c: action_credit(c) is not None, reverse=True)
+    return pool
+
+
+def retrieval_signature(cycle: str, around_time: int | None,
+                        market_context: dict | None = None) -> tuple:
+    """返回当前时间/环境下可用经验卡集合的轻量签名，用于 AIDecider 缓存失效判断。"""
+    context = market_context or {}
+    pool = _eligible_cards(cycle, around_time, context)
+    items = []
+    for c in pool:
+        meta = c.get("meta") or {}
+        end = meta.get('end_time') or meta.get('real_time_start') or 0
+        items.append((str(c.get("card_id") or ""), int(end), 1 if _lang_matches(c, C.get_prompt_lang()) else 0))
+    return (C.get_prompt_lang(), tuple(sorted(items)))
+
+
+def _select_with_dedup(side_cards: list[dict], limit: int) -> list[dict]:
+    picked: list[dict] = []
+    for c in side_cards:
+        if any(_is_near_duplicate(c, prev) for prev in picked):
+            continue
+        picked.append(c)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def pick_cards(cycle: str, around_time: int | None = None, market_context: dict | None = None) -> list[dict]:
+    """只用已结束的训练局。相似度不看结果；缺失字段不加分，旧卡可兜底。"""
+    context = market_context or {}
+    query = features(context)
+    active_lang = C.get_prompt_lang()
+    pool = _eligible_cards(cycle, around_time, context)
+    lang_boost = float(getattr(C, "CARD_LANG_BOOST", 0.08) or 0.0)
+
+    def _score(c: dict) -> float:
+        base = similarity(query, features(c.get('market_context'), card=c)) if query else 0.0
+        if lang_boost and _lang_matches(c, active_lang):
+            base += lang_boost
+        return base * _recency_weight(c, around_time)
+
+    pool.sort(key=lambda c: (action_credit(c) is not None, _score(c)), reverse=True)
     wins, losses, _ = _split_win_loss(pool)
-    return wins[:C.CARDS_PER_SIDE] + losses[:C.CARDS_PER_SIDE]
+    return _select_with_dedup(wins, C.CARDS_PER_SIDE) + _select_with_dedup(losses, C.CARDS_PER_SIDE)
 
 
 def _indent(s: str) -> str:
@@ -680,6 +958,8 @@ def pick_cards_text(cycle: str, around_time: int | None = None, market_context: 
     used_chars = 0
     lines = []
     for i, c in enumerate(chosen, 1):
+        # 出提示词前再次清洗，防止旧卡或外部导入卡携带注入/分隔符逃逸
+        c = sanitize_card(c)
         d = c["decision"]
         res = c["result"]
         parts = [f"[例{i} {_credit_label(c)} 周期={c['cycle']}]"]

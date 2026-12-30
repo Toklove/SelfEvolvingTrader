@@ -2,9 +2,58 @@
   "id": "chanlun",
   "name": "Chan Theory (Chanlun)",
   "name_zh": "缠论结构与买卖点 (Chanlun)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Self-Evolving Trader",
   "description": "Fractals, Strokes, Pivots (Zhongshu), Divergence (Beichi), and 1st/2nd/3rd Buy & Sell points mapped onto multi-timeframe price action.",
   "description_zh": "顶底分型、笔与线段、中枢震荡、趋势背驰以及一二三类买卖点的多级别联立执行框架。",
-  "tags": ["chanlun", "zhongshu", "beichi", "quant", "zh"]
+  "tags": [
+    "chanlun",
+    "zhongshu",
+    "beichi",
+    "quant",
+    "zh"
+  ],
+  "system_role": {
+    "en": "Chan Theory (Chanlun) multi-timeframe structural trading analyst",
+    "zh": "缠论多级别结构（Chanlun）交易分析师"
+  },
+  "regime_labels": {
+    "en": {
+      "trend_up": "Uptrend Structure",
+      "trend_down": "Downtrend Structure",
+      "range": "Zhongshu Consolidation",
+      "climax": "Beichi Climax",
+      "breakout": "3rd Buy/Sell Point Breakout"
+    },
+    "zh": {
+      "trend_up": "上涨趋势走势",
+      "trend_down": "下跌趋势走势",
+      "range": "中枢震荡",
+      "climax": "背驰高潮",
+      "breakout": "三类买卖点突破"
+    }
+  },
+  "entry_checklist": {
+    "en": [
+      "Use H1 to locate the dominant Zhongshu and trend direction; use M15 for fractals, strokes and entry points.",
+      "1st Buy/Sell (1B/1S): terminal trend divergence (new extreme with weaker momentum/CVD) confirmed by a strong reversal fractal.",
+      "2nd Buy/Sell (2B/2S): first pullback after 1B/1S holds the prior extreme (higher low / lower high).",
+      "3rd Buy/Sell (3B/3S): decisive departure from Zhongshu then pullback that does NOT re-enter the Zhongshu range; prefer place_stop continuation.",
+      "Map Zhongshu consolidation to Trading Range and departure legs to Bull/Bear Spike or Channel in the cycle field.",
+      "Structural SL sits beyond the fractal extreme or invalidated Zhongshu boundary; avoid tight mid-Zhongshu overlap."
+    ],
+    "zh": [
+      "先看 H1 定位核心中枢与趋势方向，再用 M15 顶底分型与笔寻找买卖点。",
+      "一类买卖点（1B/1S）：趋势末端创极值但力度/CVD 明显背驰，并由强底/顶分型确认。",
+      "二类买卖点（2B/2S）：一买/一卖后的首次回踩不破前低/前高（更高低点 / 更低高点）。",
+      "三类买卖点（3B/3S）：强力离开中枢后的回踩不重新跌回/涨回中枢内部，优先用突破单（place_stop）顺势介入。",
+      "周期映射：中枢震荡映射为震荡区间，离开段映射为极速上涨/下跌或上涨/下跌通道。",
+      "结构止损严格放在分型极值或中枢边界失效位之外；中枢内部窄幅粘连时不追单。"
+    ]
+  },
+  "rule_hints": {
+    "preferred_rr": 1.5,
+    "style_notes_en": "Trade multi-timeframe structure: 3rd buy/sell continuation first, 2nd buy/sell pullbacks second, 1st buy/sell only with clear Beichi and a structural stop.",
+    "style_notes_zh": "多级别联立执行：优先三类买卖点顺势离开段，其次二类买卖点回踩，一类买卖点必须有明确背驰与结构止损。"
+  }
 }
