@@ -13,7 +13,7 @@
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-configure-an-openai-compatible-llm-endpoint)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#binance-futures-testnet-and-live-execution)
 [![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-154%20Passed-2ee6b6)](#running-tests)
+[![Tests](https://img.shields.io/badge/Tests-264%20Passed-2ee6b6)](#running-tests)
 [![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#mcp-server-integration)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
@@ -86,6 +86,7 @@ self-evolving-trader --demo     # or ./start_trader.sh --demo
 - **Counterfactual Action Evaluation (`delta_R`)**: After each episode settles, the engine simulates *"taking the action vs. holding (`hold`)"* to compute net return attribution (`delta_R`) and timing edge (`timing_delta_R`), preventing noisy episode-level PnL from being misattributed to individual steps.
 - **Scale-Free Similarity Retrieval & AI Card Curation**: Retrieves positive and negative experience cards ranked by market regime and scale-free Price Action / environment feature similarity; when either side hits capacity, an LLM curates the most representative cases while archiving pruned cards non-destructively.
 - **Visual Experience Card Lifecycle**: Web UI provides an overall charge bar + five-regime positive/negative dual progress bars, one-click historical backtest training (multi-threaded concurrency + deficit-targeted regime sampling + live dual progress bars), filtering by polarity/status/keyword, single-card **mute/restore** and delete, and **JSON snapshot export/import with version Diff**.
+- **Prompt-Injection Defense, Recency Decay & Per-Bar Retrieval**: Card text is sanitized on save, import, and prompt rendering (control characters, code fences, XML/delimiter boundary tags, and EN/ZH injection directives are neutralized and length-capped). Retrieval applies configurable recency decay (`CARD_DECAY_HALF_LIFE_DAYS`, default 90 days; `<=0` disables), near-duplicate suppression, language preference boost, and per-bar cache invalidation so newly eligible/disabled cards take effect exactly at card boundaries with zero look-ahead.
 
 ### 3. Cost Control & Prompt Prefix Caching
 - **Cache-Friendly Prompt Layout**: Strictly ordered from static to dynamic (`system` → `Experience Cards` → `Higher-Timeframe H1` → `Live Position / ATR / Latest Bars`) to maximize LLM Prompt Caching hit rates.
@@ -96,7 +97,8 @@ self-evolving-trader --demo     # or ./start_trader.sh --demo
 - **Cyber-Glass Dark Terminal UI (EN / 中文 Bilingual)**: Lightweight Charts main & sub-panes, heatmap/Volume Profile overlays, instant top-bar `EN / 中文` language switch (English default), real-time SSE streaming of AI reasoning, and an interactive bilingual episode replayer (`/replay/`).
 - **Multi-Market Monitoring (Up to 12 Feeds)**: Set `MULTI_MARKET_ENABLED=1` to monitor multiple symbols and timeframes concurrently, each with isolated inference state and checkpoint recovery.
 - **Multi-Channel Alerting**: Supports **Feishu (Lark), Telegram Bot, Discord, WeCom, and generic HTTPS Webhooks**, with configurable severity filters (all events / fills & closes only / closes only).
-- **Binance USDT-M Futures Testnet / Live Executor**: Strictly separates Testnet and Live API credentials, calculates position size from fixed USD risk aligned to exchange tick/step precision, automatically places `SL (closePosition)` + `TP1 (50%)` + `TP2 (50%)` protective orders on fill, and includes a daily loss breaker plus one-click Kill Switch.
+- **Binance USDT-M Futures Testnet / Live Executor**: Strictly separates Testnet and Live API credentials, calculates position size from fixed USD risk aligned to exchange tick/step precision, routes conditional `SL` / `TP1 (50%)` / `TP2 (50%)` orders through the Futures Algo Order API, and includes startup/periodic position reconciliation, SL retry with emergency rollback, an exchange-realized daily loss breaker, and a one-click Kill Switch.
+- **HTTP API Authentication & Non-Loopback Posture**: `TRADER_API_TOKEN` (Bearer or `X-API-Key`) authenticates API requests with Origin/Host validation; non-loopback binds refuse mutating requests and live-mode switching without a verified token, and live confirmation phrases are never exposed over HTTP status responses.
 
 ---
 
@@ -172,6 +174,9 @@ PROMPT_LANG=en
 
 # Optional: Enable concurrent multi-market monitoring (up to 12 feeds)
 MULTI_MARKET_ENABLED=0
+
+# Optional: API token. Required for write operations and live-mode switching when listening on a non-loopback address.
+TRADER_API_TOKEN=
 ```
 
 ### 3. Launch the Live Trading Dashboard
@@ -212,6 +217,10 @@ trader-backtest --symbol BTCUSDT --interval 15m --episodes 20 --decider ai \
 trader-benchmark --symbol BTCUSDT --interval 15m --episodes 15 --decider ai \
   --split test --seed 42 --auto-fetch --out-dir benchmark_out
 
+# Multi-seed paired evaluation with statistical rigor
+trader-benchmark --symbol BTCUSDT --interval 15m --episodes 15 --decider ai \
+  --split test --seeds 42,43,44 --auto-fetch --out-dir benchmark_out
+
 # Or compare multiple saved model/variant runs into one Markdown table + SVG chart
 trader-benchmark --compare "GPT-4o-mini (No Cards)=./runs/base" \
   "GPT-4o-mini (Evolved)=./runs/evolved" --out-dir benchmark_out
@@ -219,6 +228,8 @@ trader-benchmark --compare "GPT-4o-mini (No Cards)=./runs/base" \
 # 5. Generate full performance, cost breakdown, Triple-Barrier diagnostics, and card library report
 trader-report --live
 ```
+
+Multi-seed benchmarking (`--seeds 42,43,44`) aligns pairs by episode id/seed and skips missing or non-finite results without shifting pairings. Reports include a paired bootstrap 95% confidence interval, a two-sided sign-permutation p-value, significance/insufficient-sample flags, and same-bar ambiguity count/rate; episode JSON and CSV persistence is written atomically with torn-tail CSV repair.
 
 ---
 
@@ -234,12 +245,18 @@ trader-report --live
    - Enter Live credentials, configure the **Daily Loss Circuit Breaker**, and type `ENABLE_LIVE_TRADING` to confirm activation.
    - Click the red **Emergency Cancel-All + Market Close + Revert to Paper** Kill Switch at any time to flatten exposure immediately.
 
+### Live Execution Safety, Reconciliation & API Authentication
+- **Algo Order API & Reconciliation**: Protective and conditional orders use Binance Futures `/fapi/v1/algoOrder`; startup and periodic reconciliation compares local state against exchange positions/open orders, rejects serious drift into a halt state, and supports protected SL repair.
+- **SL Retry & Emergency Rollback**: Failed SL placement is retried with the same bounded `clientOrderId`; if it still fails, managed regular and algo orders are cancelled, the position is emergency-closed, and `safety_halted` blocks new entries until acknowledged.
+- **Exchange-Realized Daily Loss Breaker**: Daily PnL is sourced from paginated exchange income (`realized`) plus optional unrealized loss, falling back to engine estimates only if the exchange query fails; breaching `max_daily_loss_usdt` blocks new entries and force-closes each open symbol independently once per day.
+- **API Token & Non-Loopback Safety**: Set `TRADER_API_TOKEN` to require `Authorization: Bearer <token>` or `X-API-Key: <token>` on `/api/*`. When bound to a non-loopback address, mutating API calls and live-mode switching are refused unless a valid token is presented, and `/api/exec/status` never includes the `ENABLE_LIVE_TRADING` confirmation phrase (only `live_confirm_required: true`). Cross-origin mutating requests are also rejected.
+
 ---
 
 ## Pluggable Strategy Packs, MCP Server & Multi-Exchange Adapters
 
 ### Strategy Packs (`knowledge/packs/`)
-Switch trading methodologies via `STRATEGY_PACK` in `.env` or **Settings → RULES → Strategy Pack** without touching engine code (all packs share the same counterfactual Experience Card engine):
+Switch trading methodologies via `STRATEGY_PACK` in `.env` or **Settings → RULES → Strategy Pack** without touching engine code (all packs share the same counterfactual Experience Card engine). Packs are genuine methodology definitions: `pack.json` supports bilingual `system_role`, `regime_labels`, `entry_checklist`, and `rule_hints`, plus ordered EN/ZH seed files that are wired into prompt assembly, regime labeling, seed retrieval, MCP resources, and Web APIs (with safe defaults for omitted fields):
 - **`al-brooks-pa`** *(default)* — Al Brooks bar-by-bar Price Action, 5 market cycles, EMA20, Measured Moves
 - **`ict-smc`** — Liquidity sweeps, BOS/CHoCH, Fair Value Gaps (FVG), Order Blocks, Premium/Discount
 - **`wyckoff`** — Accumulation/Distribution, Springs, UTAD, Sign of Strength/Weakness, Effort vs. Result
@@ -248,7 +265,7 @@ Switch trading methodologies via `STRATEGY_PACK` in `.env` or **Settings → RUL
 Community PRs adding new packs are welcome — see [knowledge/packs/README.md](knowledge/packs/README.md).
 
 ### MCP Server Integration
-Expose regime classification, Strategy Packs, Experience Card retrieval, and performance reports directly to **Claude Desktop, Cursor, Codex, or Antigravity** over zero-dependency JSON-RPC 2.0 stdio:
+Expose regime classification, Strategy Packs, Experience Card retrieval, and performance reports directly to **Claude Desktop, Cursor, Codex, or Antigravity** over zero-dependency JSON-RPC 2.0 stdio. `search_experience_cards` supports bounded `page` / `page_size` pagination (with legacy `limit`), `notifications/cancelled` is accepted cleanly, and protocol errors return structured JSON-RPC error objects:
 
 ```json
 {
@@ -261,11 +278,11 @@ Expose regime classification, Strategy Packs, Experience Card retrieval, and per
 ```
 
 ### Multi-Exchange Execution Adapters (`web/exchanges/`)
-In addition to the built-in Binance USDT-M Futures executor, `web/exchanges/` provides a unified `ExchangeAdapter` interface with shared risk-based sizing (`compute_risk_qty`) and symbol normalization (`BTCUSDT` → `BTC-USDT-SWAP` / `BTC`) for:
-- **Binance USDT-M Futures** (`BinanceAdapter` — Testnet & Live)
-- **OKX V5 Perpetual Swap** (`OKXPerpAdapter` — Demo/Testnet & Live)
-- **Bybit V5 Linear Perpetual** (`BybitLinearAdapter` — Testnet & Live)
-- **Hyperliquid Perpetual DEX** (`HyperliquidAdapter` — Testnet & Mainnet `/info` + pluggable EIP-712 signer)
+`web/exchanges/` provides a unified `ExchangeAdapter` interface with shared risk-based sizing (`compute_risk_qty`) and symbol normalization (`BTCUSDT` → `BTC-USDT-SWAP` / `BTC`). `GET /api/exec/exchanges` exposes the honest wiring status of every registered exchange:
+- **Binance USDT-M Futures** (`BinanceAdapter`, `execution_wired: true`) — Testnet & Live; conditional orders route through the Futures Algo Order API and cancel-all covers both regular and algo orders. This is currently the only exchange wired into the live engine and Web UI order router.
+- **OKX V5 Perpetual Swap** (`OKXPerpAdapter`, `execution_wired: false`, `status: adapter_only`) — programmatic Demo/Testnet & Live adapter, not wired into live execution.
+- **Bybit V5 Linear Perpetual** (`BybitLinearAdapter`, `execution_wired: false`, `status: adapter_only`) — programmatic Testnet/Live adapter, not wired into live execution.
+- **Hyperliquid Perpetual DEX** (`HyperliquidAdapter`, `execution_wired: false`, `status: adapter_only`) — programmatic Mainnet `/info` + pluggable EIP-712 signer adapter (testnet mode rejected), not wired into live execution.
 
 ---
 
@@ -315,7 +332,7 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   ├── seed/                # Chinese Al Brooks Price Action & 5-regime reference guides (8 seed files)
 │   ├── packs/               # Pluggable Strategy Packs (ict-smc, wyckoff, chanlun + contributor guide)
 │   └── cards/               # Evolved Experience Cards (per-regime JSONL, shared across EN/ZH, gitignored)
-├── tests/                   # Unit test suite (154 tests)
+├── tests/                   # Unit test suite (264 tests)
 ├── Dockerfile               # Container build definition
 └── docker-compose.yml       # One-command Docker Compose orchestration
 ```

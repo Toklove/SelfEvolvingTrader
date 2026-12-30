@@ -4,6 +4,24 @@ All notable changes to **SelfEvolvingTrader** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- **Live Execution Safety & Reconciliation** (`web/binance_exec.py`, `web/live.py`): conditional SL/TP orders routed through the Binance Futures Algo Order API (`/fapi/v1/algoOrder`); startup and periodic position/open-order reconciliation with severe-drift halt and protected acknowledge; same-`clientOrderId` SL retry followed by emergency cancel/market-close rollback and `safety_halted`; exchange-realized daily PnL from paginated income with engine fallback, optional unrealized loss inclusion, per-symbol force-close, and serialized execution critical sections.
+- **HTTP API Security** (`web/server.py`): optional `TRADER_API_TOKEN` authentication (`Authorization: Bearer` and `X-API-Key`), Origin/Host validation against cross-origin and spoofed-host requests, non-loopback write/live-mode refusal without a verified token, strict Experience-Card import validation, and status endpoints that never expose the live confirmation phrase.
+- **Honest Multi-Exchange Adapter Registry** (`web/exchanges/`): `GET /api/exec/exchanges` now reports `execution_wired` and `status` explicitly; Binance USDT-M Futures is wired (`execution_wired: true`) including Algo Order API create/query/cancel-all, while OKX V5, Bybit V5, and Hyperliquid remain programmatic `adapter_only` adapters (`execution_wired: false`). Bybit position selection matches by symbol row; Hyperliquid rejects testnet mode.
+- **Strategy Pack Methodology Wiring** (`sim/packs.py`, `sim/prompt.py`, `knowledge/packs/`): packs now define bilingual `system_role`, `regime_labels`, `entry_checklist`, and `rule_hints` alongside ordered seed files, wired into prompt assembly, regime labeling, seed retrieval, MCP resources, and Web APIs with safe fallbacks.
+- **Experience Card Hardening** (`sim/cards.py`): prompt-injection and delimiter-escape sanitization for EN/ZH text with per-field caps applied on extraction, import, and prompt rendering; recency decay (`CARD_DECAY_HALF_LIFE_DAYS`, default 90 days, `<=0` disables); near-duplicate suppression; language tagging/boost; and per-bar retrieval cache invalidation with zero look-ahead.
+- **Statistical Multi-Seed Benchmarking & Atomic Store** (`sim/benchmark.py`, `sim/store.py`): `trader-benchmark --seeds 42,43,44` paired multi-seed evaluation aligned by episode id/seed while skipping missing or non-finite pairs; paired bootstrap 95% CI, two-sided sign-permutation p-value, significance/insufficient-sample flags, and same-bar ambiguity count/rate in JSON and Markdown reports; crash-safe atomic episode JSON/CSV writes with truncated CSV tail repair.
+- **MCP Protocol Polish** (`sim/mcp_server.py`): bounded `page` / `page_size` pagination for `search_experience_cards` with legacy `limit` compatibility, clean `notifications/cancelled` handling, and structured JSON-RPC validation errors. Testable replay server helpers added to `viz/serve.py`.
+- **Release Coverage Tests**: expanded offline mocked coverage for `web/binance_spot.py`, `web/heat.py`, and `web/live_checkpoint.py`, covering REST endpoint fallback/rate limits, heat persistence/compaction/pruning/wall/VP formatting and loop guards, plus checkpoint round-trip, atomic writes, corrupt/truncated/version-mismatched recovery, and missing-file handling.
+
+### Fixed
+- **Prompt-Injection & Sanitization Edge Cases**: partial/unclosed boundary tags, code fences, control characters, and nested card fields are neutralized consistently before persistence and rendering.
+- **Benchmark Pair Alignment**: multi-seed delta pairing no longer shifts when an episode has `null` or non-finite net R.
+- **Config Proxy Reset**: `ConfigProxy` deletion semantics now work correctly with `monkeypatch.delattr` in tests.
+- **Live Engine Execution Ordering**: exchange transitions, emergency close, and kill switch are serialized so a late transition cannot open a new position after a kill.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added

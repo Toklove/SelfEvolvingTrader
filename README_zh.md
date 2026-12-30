@@ -13,7 +13,7 @@
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-配置-openai-兼容模型接口)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#币安合约测试网与实盘执行)
 [![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-154%20Passed-2ee6b6)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-264%20Passed-2ee6b6)](#运行测试)
 [![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#流派知识包mcp-server-与多交易所适配)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
@@ -79,6 +79,7 @@ self-evolving-trader --demo     # 或 ./start_trader.sh --demo
 - **反事实动作评估（`delta_R`）**：每局结束后自动模拟“执行该动作 vs 保持不动（`hold`）”的净收益差 `delta_R` 与时机差 `timing_delta_R`，避免把整局盈亏粗暴归因给单步决策。
 - **环境相似度检索与 AI 自动压缩**：按市场周期与客观环境特征相似度检索正/负向案例；单侧积累满阈值时由 AI 自动精选最具代表性的案例保留，淘汰卡归档不删。
 - **可视化经验卡闭环管理**：Web 端提供总充能进度条 + 五周期正/负向双进度条、一键历史回测训练（多线程并发 + 按缺口定向补齐短板 + 实时双进度条）、按正负向/状态/关键词筛选、单卡**屏蔽/恢复**与删除、**JSON 快照导出/导入与版本差异对比（Diff）**。
+- **防提示词注入、时间衰减与逐根检索**：经验卡文本在入库、导入与渲染进提示词前都会安全清洗（去除控制符、代码围栏、XML/分隔符边界标签，并中和中英文指令式注入，同时限制字段长度）。检索会应用可配置时间衰减（`CARD_DECAY_HALF_LIFE_DAYS`，默认 90 天，`<=0` 关闭）、近似重复抑制、语言偏好加权，以及按卡片边界逐根失效的缓存（新卡生效/屏蔽卡移除均严格无未来函数）。
 
 ### 3. 成本控制与前缀缓存优化
 - **高命中率前缀缓存布局**：Prompt 严格按“静在前、动在后”组织（`system` → `经验卡` → `大周期 H1` → `动态持仓/ATR/最新 K 线`），最大化大模型的 Prompt Caching 命中率。
@@ -89,7 +90,8 @@ self-evolving-trader --demo     # 或 ./start_trader.sh --demo
 - **暗黑玻璃赛博终端 UI（中英双语切换）**：Lightweight Charts 主副图 + 挂单热力图/成交量分布叠加 + 顶栏一键 `EN / 中文` 切换 + SSE 实时流式展示 AI 思考过程 + 双语历史局回放器（`/replay/`）。
 - **多市场同时监控（最多 12 路）**：设置 `MULTI_MARKET_ENABLED=1` 即可同时盯盘多个币种与周期，各路独立推演与断点恢复。
 - **多通道告警通知**：支持 **飞书、Telegram Bot、Discord、企业微信、通用 HTTPS Webhook**，可按事件级别过滤（全部 / 仅成交与平仓 / 仅平仓）。
-- **币安 U 本位合约 Testnet / Live 执行器**：测试网与实盘密钥严格分离，按固定风险自动算仓并对齐交易所步长/精度，成交后自动挂 `SL(closePosition)` + `TP1 半仓` + `TP2 剩半仓`，内置日亏熔断与一键紧急全平 Kill Switch。
+- **币安 U 本位合约 Testnet / Live 执行器**：测试网与实盘密钥严格分离，按固定风险自动算仓并对齐交易所步长/精度，条件单 `SL` / `TP1 半仓` / `TP2 剩半仓` 通过合约 Algo Order API 挂出；内置启动与周期持仓对账、止损重试与紧急回滚、基于交易所已实现盈亏的日亏熔断，以及一键 Kill Switch。
+- **HTTP API 鉴权与非本机监听安全**：可通过 `TRADER_API_TOKEN`（`Bearer` 或 `X-API-Key`）鉴权并校验 Origin/Host；监听非本机地址时，未通过令牌校验的写操作与实盘切换一律拒绝，且 HTTP 状态接口永不返回实盘确认口令。
 
 ---
 
@@ -165,6 +167,9 @@ PROMPT_LANG=zh
 
 # 可选：开启多市场同时监控（最多 12 路）
 MULTI_MARKET_ENABLED=0
+
+# 可选：API 令牌。监听非本机地址时，写操作与切换实盘模式必须提供该令牌。
+TRADER_API_TOKEN=
 ```
 
 ### 3. 启动实战看盘服务
@@ -205,12 +210,18 @@ trader-backtest --symbol BTCUSDT --interval 15m --episodes 20 --decider ai \
 trader-benchmark --symbol BTCUSDT --interval 15m --episodes 15 --decider ai \
   --split test --seed 42 --auto-fetch --out-dir benchmark_out
 
+# 多种子配对统计评测（含置信区间、p 值与同 K 线歧义率）
+trader-benchmark --symbol BTCUSDT --interval 15m --episodes 15 --decider ai \
+  --split test --seeds 42,43,44 --auto-fetch --out-dir benchmark_out
+
 # 或聚合多组已保存的回测/多模型目录，一键生成横向对比表与权益曲线
 trader-benchmark --compare "无卡基线=./runs/base" "进化有卡=./runs/evolved" --out-dir benchmark_out
 
 # 5. 生成完整绩效、成本拆解、三重障碍体检与经验卡库统计报告
 trader-report --live
 ```
+
+多种子评测（`--seeds 42,43,44`）按局号/种子对齐配对，跳过缺失或非有限值而不会错位。报告包含配对 bootstrap 95% 置信区间、双侧符号置换检验 p 值、显著性与样本不足标记，以及同 K 线歧义计数/比例；每局 JSON 与 CSV 汇总采用原子写入，并能自动修复历史截断尾行。
 
 ---
 
@@ -226,12 +237,18 @@ trader-report --live
    - 填入 Live 密钥、设好 **当日亏损熔断**，输入 `ENABLE_LIVE_TRADING` 确认开启；
    - 任何时候均可点击红色 **「紧急全撤 + 市价平仓 + 切回模拟」** 一键熔断退出。
 
+### 实盘执行安全、对账与 API 鉴权
+- **Algo Order API 与持仓对账**：保护性/条件单走币安合约 `/fapi/v1/algoOrder`；启动与周期对账会比对本地状态与交易所真实持仓/挂单，发现严重漂移即进入锁定状态，并支持自动补挂缺失保护性止损。
+- **止损重试与紧急回滚**：止损挂单失败会使用同一有界 `clientOrderId` 重试；若仍失败，则撤掉托管的普通单与条件单、紧急市价平仓，并置 `safety_halted` 阻断新开仓，需人工确认解除。
+- **交易所已实现盈亏日亏熔断**：当日盈亏来自交易所分页 `income` 已实现盈亏（可选叠加未实现亏损），仅在查询失败时回退引擎估算；触及 `max_daily_loss_usdt` 后禁止新开仓，并按品种逐个强平（每品种每日只执行一次）。
+- **API 令牌与非本机监听安全**：配置 `TRADER_API_TOKEN` 后，所有 `/api/*` 请求需携带 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`。监听非本机地址时，写操作与切换实盘必须提供有效令牌；`/api/exec/status` 永不包含 `ENABLE_LIVE_TRADING` 确认口令（仅返回 `live_confirm_required: true`），跨域写请求也会被拒绝。
+
 ---
 
 ## 流派知识包、MCP Server 与多交易所适配
 
 ### 1. 交易流派知识包插件化（`knowledge/packs/`）
-可通过 `.env` 的 `STRATEGY_PACK` 或 Web 端 **「设置 → RULES → 交易流派知识包」** 一键切换交易方法论（复用同一套状态机与反事实经验卡引擎）：
+可通过 `.env` 的 `STRATEGY_PACK` 或 Web 端 **「设置 → RULES → 交易流派知识包」** 一键切换交易方法论（复用同一套状态机与反事实经验卡引擎）。流派包是完整的方法论定义：`pack.json` 支持中英双语 `system_role`、`regime_labels`、`entry_checklist` 与 `rule_hints`，并配合按顺序加载的中英文种子文件，真正接入提示词组装、周期标签、种子检索、MCP 资源与 Web API（缺省字段安全回退）：
 - **`al-brooks-pa`** *(默认)* — Al Brooks 逐根价格行为学与五大周期
 - **`ict-smc`** — ICT / 聪明钱流动性扫损、BOS/CHoCH、FVG 与订单块
 - **`wyckoff`** — 威科夫吸筹/派发、Spring/UTAD 与量价努力结果分析
@@ -240,7 +257,7 @@ trader-report --live
 欢迎按 [knowledge/packs/README.md](knowledge/packs/README.md) 提交 PR 贡献更多流派包。
 
 ### 2. MCP Server 接入（`trader-mcp`）
-零额外依赖的标准 JSON-RPC 2.0 stdio MCP 服务，可直接接入 **Claude Desktop / Cursor / Codex / Antigravity**，提供市场周期因果识别、流派知识包读取、经验卡检索与绩效报告查询：
+零额外依赖的标准 JSON-RPC 2.0 stdio MCP 服务，可直接接入 **Claude Desktop / Cursor / Codex / Antigravity**，提供市场周期因果识别、流派知识包读取、经验卡检索与绩效报告查询。`search_experience_cards` 支持有界 `page` / `page_size` 分页（兼容旧 `limit`），并正确处理 `notifications/cancelled` 与结构化 JSON-RPC 错误：
 
 ```json
 {
@@ -253,7 +270,11 @@ trader-report --live
 ```
 
 ### 3. 多交易所执行适配器（`web/exchanges/`）
-在内置币安 U 本位合约执行器之外，提供统一的 `ExchangeAdapter` 接口、固定风险算仓与合约符号自动归一化，覆盖 **Binance USDT-M**、**OKX V5 永续（支持模拟盘）**、**Bybit V5 线性永续（测试网/实盘）** 以及 **Hyperliquid 永续 DEX（测试网/主网 `/info` + 可插拔 EIP-712 签名钩子）**。
+`web/exchanges/` 提供统一的 `ExchangeAdapter` 接口、固定风险算仓与合约符号自动归一化（`BTCUSDT` → `BTC-USDT-SWAP` / `BTC`）。`GET /api/exec/exchanges` 明确如实标注每个交易所的接入状态：
+- **Binance USDT-M Futures**（`BinanceAdapter`，`execution_wired: true`）— 支持 Testnet 与 Live；条件单走合约 Algo Order API，全撤同时清理普通单与条件单；当前唯一接入实盘引擎与 Web UI 下单路由的交易所。
+- **OKX V5 永续**（`OKXPerpAdapter`，`execution_wired: false`，`status: adapter_only`）— 可编程适配器（支持模拟盘/实盘），尚未接入实盘执行。
+- **Bybit V5 线性永续**（`BybitLinearAdapter`，`execution_wired: false`，`status: adapter_only`）— 可编程测试网/实盘适配器，尚未接入实盘执行。
+- **Hyperliquid 永续 DEX**（`HyperliquidAdapter`，`execution_wired: false`，`status: adapter_only`）— 可编程主网 `/info` + 可插拔 EIP-712 签名适配器（拒绝测试网模式），尚未接入实盘执行。
 
 ---
 
@@ -303,7 +324,7 @@ docker compose up -d --build
 │   ├── seed/                # 中文版 Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
 │   ├── packs/               # 可插拔流派知识包（ict-smc / wyckoff / chanlun + 贡献指南）
 │   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，中英互通，默认 gitignore）
-├── tests/                   # 单元测试套件（154 tests）
+├── tests/                   # 单元测试套件（264 tests）
 ├── Dockerfile               # 容器构建文件
 └── docker-compose.yml       # Docker Compose 一键编排
 ```

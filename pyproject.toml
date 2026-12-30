@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "self-evolving-trader"
-version = "0.3.0"
+version = "0.4.0"
 description = "Price Action + Microstructure AI paper-trading, live signal analysis, and experience-card evolution system"
 readme = "README.md"
 license = "AGPL-3.0-only"
