@@ -171,7 +171,7 @@ def test_okx_bybit_hyperliquid_adapters_with_mock_http():
     assert bpos.side == "sell" and bpos.qty == 0.1
     assert bybit.place_order(symbol="ETHUSDT", side="sell", order_type="MARKET", qty=0.1).order_id == "byb_ord_9"
 
-    # 3) Hyperliquid Testnet (Info + custom EIP-712 signer)
+    # 3) Hyperliquid Mainnet (Info + custom EIP-712 signer)
     def hl_handler(req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content.decode("utf-8"))
         if req.url.path == "/info" and body["type"] == "clearinghouseState":
@@ -186,7 +186,7 @@ def test_okx_bybit_hyperliquid_adapters_with_mock_http():
         return httpx.Response(200, json=[])
 
     hl_ro = HyperliquidAdapter(
-        mode="testnet", wallet_address="0x1234",
+        mode="live", wallet_address="0x1234",
         client=httpx.Client(transport=httpx.MockTransport(hl_handler)),
     )
     assert hl_ro.get_account().wallet_balance == 5000.25
@@ -195,7 +195,7 @@ def test_okx_bybit_hyperliquid_adapters_with_mock_http():
         hl_ro.place_order(symbol="BTCUSDT", side="buy", order_type="LIMIT", qty=0.01, price=94000)
 
     hl_signed = create_adapter(
-        "hyperliquid", mode="testnet", wallet_address="0x1234",
+        "hyperliquid", mode="live", wallet_address="0x1234",
         signer=lambda action, nonce: {"r": "0xdeadbeef", "s": "0x01", "v": 27},
         client=httpx.Client(transport=httpx.MockTransport(hl_handler)),
     )

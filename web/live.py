@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import os
+import queue
 import threading
 import time
 import traceback
@@ -289,6 +290,17 @@ class LiveEngine:
         self._save_failed = False
         self._poll_wakeup = threading.Event()
         self._worker_wakeup = threading.Event()
+        # 串行执行队列：所有交易所同步/对账任务由单个消费者线程按 FIFO 顺序执行，避免并发乱序。
+        self._exec_queue: queue.Queue | None = None
+        self._exec_thread: threading.Thread | None = None
+        self._exec_lock = threading.Lock()
+        try:
+            self.reconcile_interval_sec = max(
+                0.0, float(os.environ.get("TRADER_RECONCILE_INTERVAL_SEC", "300") or 300)
+            )
+        except ValueError:
+            self.reconcile_interval_sec = 300.0
+        self._last_reconcile_ts = 0.0
         LIVE_EP_DIR.mkdir(parents=True, exist_ok=True)
         LIVE_CARDS_DIR.mkdir(parents=True, exist_ok=True)
         self._load_history()
@@ -338,6 +350,15 @@ class LiveEngine:
         for feed in self._heat_feeds.values():
             feed.stop()
         deadline = time.monotonic() + 1
+        q = getattr(self, "_exec_queue", None)
+        if q is not None:
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
+        exec_thread = getattr(self, "_exec_thread", None)
+        if exec_thread is not None and exec_thread is not threading.current_thread():
+            exec_thread.join(timeout=1.0)
         for thread in self._threads:
             if thread is not threading.current_thread():
                 thread.join(max(0, deadline - time.monotonic()))
@@ -388,6 +409,8 @@ class LiveEngine:
             self.price = price
             self.error = ""
             self.connectivity_failed = False
+        # 启动/检查点恢复后立即排队一次交易所对账（非阻塞，与执行队列串行）
+        self._schedule_reconcile(force=True)
 
     def _save_active(self):
         path = getattr(self, '_checkpoint_path', None)
@@ -698,6 +721,7 @@ class LiveEngine:
     def _worker_step(self):
         if self.m15 is None or self.switch_req:
             return 1
+        self._schedule_reconcile()
         if getattr(self, '_save_failed', False):
             with self.lock:
                 self._save_active()
@@ -872,6 +896,98 @@ class LiveEngine:
             previous_done=previous_done,
         )
 
+    def _ensure_exec_worker(self) -> queue.Queue:
+        q = getattr(self, "_exec_queue", None)
+        if q is not None:
+            return q
+        lock = getattr(self, "_exec_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._exec_lock = lock
+        with lock:
+            q = getattr(self, "_exec_queue", None)
+            if q is not None:
+                return q
+            q = queue.Queue()
+            self._exec_queue = q
+            thread = threading.Thread(
+                target=self._exec_loop,
+                name=f"binance-exec-{getattr(self, 'instance_id', 'default')}",
+                daemon=True,
+            )
+            self._exec_thread = thread
+            thread.start()
+            return q
+
+    def _exec_loop(self):
+        q = getattr(self, "_exec_queue", None)
+        while q is not None:
+            try:
+                item = q.get(timeout=0.5)
+            except queue.Empty:
+                stop = getattr(self, "_stop_event", None)
+                if stop is not None and stop.is_set() and q.empty():
+                    return
+                continue
+            if item is None:
+                q.task_done()
+                return
+            fn, kwargs = item
+            try:
+                fn(**kwargs)
+            except Exception:
+                _LOG.exception("交易所执行队列任务失败")
+            finally:
+                q.task_done()
+
+    def _enqueue_exec(self, fn, **kwargs):
+        q = self._ensure_exec_worker()
+        q.put((fn, kwargs))
+
+    def _local_exec_position(self) -> dict | None:
+        r = getattr(self, "runner", None)
+        st = getattr(r, "state", None) if r is not None else None
+        pos = getattr(st, "position", None) if st is not None else None
+        if pos is None:
+            return None
+        return {
+            "side": pos.side,
+            "sl": pos.sl,
+            "tp1": getattr(pos, "tp1", None),
+            "tp2": getattr(pos, "tp2", None),
+        }
+
+    def _schedule_reconcile(self, force: bool = False):
+        stop = getattr(self, "_stop_event", None)
+        if stop is not None and stop.is_set():
+            return
+        if getattr(self, "source", "") not in _BINANCE_SOURCES:
+            return
+        try:
+            if EXEC_MOD.EXEC.get_config().get("mode") == "paper":
+                return
+        except Exception:
+            return
+        now = time.monotonic()
+        try:
+            interval = float(getattr(self, "reconcile_interval_sec", 300.0) or 0.0)
+        except (TypeError, ValueError):
+            interval = 300.0
+        last = float(getattr(self, "_last_reconcile_ts", 0.0) or 0.0)
+        if not force:
+            if interval <= 0 or (now - last) < interval:
+                return
+        self._last_reconcile_ts = now
+        local = self._local_exec_position()
+        try:
+            self._enqueue_exec(
+                EXEC_MOD.EXEC.reconcile_with_exchange,
+                local_position=local,
+                symbol=getattr(self, "symbol", None),
+            )
+        except Exception:
+            _LOG.exception("排队交易所对账任务失败")
+
     def _sync_exchange(self, *, previous_order, previous_position, previous_done: bool):
         if getattr(self, '_stop_event', None) and self._stop_event.is_set():
             return
@@ -885,23 +1001,20 @@ class LiveEngine:
         cur_done = bool(r.done)
         outcome = (r.ep.outcome or "") if r.ep is not None else ""
         net_r = (r.ep.net_R if r.ep.net_R is not None else r.ep.result_R) if r.ep is not None else None
-        threading.Thread(
-            target=EXEC_MOD.EXEC.sync_transition,
-            name="binance-exec",
-            daemon=True,
-            kwargs=dict(
-                source=self.source,
-                symbol=self.symbol,
-                previous_order=previous_order,
-                current_order=cur_order,
-                previous_position=previous_position,
-                current_position=cur_pos,
-                previous_done=previous_done,
-                current_done=cur_done,
-                outcome=outcome,
-                net_R=net_r,
-            ),
-        ).start()
+        # 单消费者 FIFO 队列串行化所有执行同步，杜绝快速盘中转换并发乱序。
+        self._enqueue_exec(
+            EXEC_MOD.EXEC.sync_transition,
+            source=self.source,
+            symbol=self.symbol,
+            previous_order=previous_order,
+            current_order=cur_order,
+            previous_position=previous_position,
+            current_position=cur_pos,
+            previous_done=previous_done,
+            current_done=cur_done,
+            outcome=outcome,
+            net_R=net_r,
+        )
 
     def _notify_order(self, previous_order):
         msg = self._build_order_msg(previous_order)
