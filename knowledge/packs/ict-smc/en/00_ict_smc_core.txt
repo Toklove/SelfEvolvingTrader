@@ -1,17 +1,41 @@
 [Reference guide — ICT / Smart Money Concepts Strategy Pack]
 
-1. Market Structure & Bias (Higher Timeframe First)
-- Identify Higher-Timeframe (HTF) Draw on Liquidity (DOL): equal highs (EQH), equal lows (EQL), prior session highs/lows, and unfilled Fair Value Gaps (FVG).
-- BOS (Break of Structure): candle body close beyond a prior swing high (bullish) or swing low (bearish) confirming trend continuation.
-- CHoCH / MSS (Market Structure Shift): displacement close breaking the counter-swing after a liquidity sweep, signaling potential reversal.
+1. Core Philosophy & Higher-Timeframe Draw on Liquidity (DOL)
+- Smart Money Concepts (SMC) treats price action as a delivery mechanism between liquidity pools.
+- Always read the higher timeframe (H1) first to locate the Draw on Liquidity: equal highs (EQH / BSL), equal lows (EQL / SSL), prior session/day highs and lows, and unfilled Fair Value Gaps (FVG).
+- A clean trend is a sequence of Break of Structure (BOS) events in one direction; a reversal requires a liquidity sweep followed by displacement and a Market Structure Shift (MSS / CHoCH).
+- Only trade in the direction of the higher-timeframe DOL unless a completed MSS plus displacement proves a regime change.
 
-2. Entry Model (Liquidity Sweep -> Displacement -> PD Array)
+2. Market Structure & Displacement
+- BOS (Break of Structure): a candle body close beyond a prior swing high (bullish) or swing low (bearish) confirms trend continuation.
+- CHoCH / MSS (Market Structure Shift): after a liquidity sweep, a displacement close breaks the counter-swing, signalling a potential reversal.
+- Displacement is an energetic 1-3 bar impulse with large bodies and small wicks that closes through structure and usually leaves a Fair Value Gap.
+- A Fair Value Gap (FVG) is a three-candle imbalance where the middle candle's range does not overlap the first and third candles' wicks; it acts as a magnet and a premium/discount execution zone.
+- An Order Block (OB) is the last opposing candle before the displacement leg; it marks the institutional footprint where price may revisit before continuing.
+
+3. Entry Model (Liquidity Sweep -> Displacement -> PD Array)
 - Wait for price to sweep resting liquidity (BSL above highs or SSL below lows) before looking for a reversal or continuation leg.
-- Confirm displacement: an energetic 1–3 bar impulse leaving a 3-candle Fair Value Gap (FVG) or Order Block (last opposing candle before displacement).
+- For reversal setups, require the sweep, then displacement/MSS, then a retracement into the originating Order Block or Fair Value Gap.
+- For continuation setups, wait for a BOS body close or an MSS retest; place stop-entry orders beyond the displacement bar or signal candle high/low.
 - Premium vs. Discount: favor longs below the 50% equilibrium of the dealing range (Discount) and shorts above 50% (Premium).
-- Map SMC context cleanly into our five canonical market regimes (`Bull Spike`, `Bear Spike`, `Bull Channel`, `Bear Channel`, `Trading Range`).
+- Use limit entries only inside a clear Discount OB/FVG for longs or Premium OB/FVG for shorts; never fade mid-range without a swept liquidity level.
+- Map SMC context cleanly into our five canonical market regimes (`Bull Spike`, `Bear Spike`, `Bull Channel`, `Bear Channel`, `Trading Range`):
+  Bullish Displacement -> Bull Spike / Bull Channel; Bearish Displacement -> Bear Spike / Bear Channel; Consolidation Liquidity Pool -> Trading Range.
 
-3. Stop-Loss, Targets & Risk Discipline
-- Structural stop-loss goes beyond the liquidity sweep extreme or the opposite side of the Order Block.
+4. Stop-Loss, Targets & Risk Discipline
+- Structural stop-loss goes beyond the liquidity sweep extreme or the opposite side of the Order Block; never use an arbitrary tight stop inside the OB.
 - TP1 targets the first internal liquidity pool or dealing-range equilibrium (>= min ATR and R:R); TP2 targets opposing external liquidity (EQH/EQL or HTF FVG).
 - Avoid trading mid-range chop with overlapping dojis (skip or hold until liquidity is swept).
+- If price has not swept the nearby high/low, treating a small pullback as a reversal is low quality — wait or hold.
+- Respect the engine's minimum TP1 ATR distance and structural stop rule; do not scalp a few ticks from an FVG edge.
+
+5. Practical Checklist
+- Is H1 saying bullish, bearish or consolidation liquidity pool?
+- Has liquidity just been swept, or is price still trapped mid-range?
+- Did displacement leave a clear FVG or Order Block?
+- Are we entering from Discount for longs or Premium for shorts?
+- Is the stop beyond the sweep extreme / OB, and are TP1/TP2 at real liquidity targets?
+- Is the cycle field still one of the five canonical labels?
+
+6. Methodology Regime Labels
+- Bullish Displacement (trend_up), Bearish Displacement (trend_down), Consolidation Liquidity Pool (range), Liquidity Sweep (climax), Market Structure Shift (breakout). Always map these back to the five canonical cycle labels in the output JSON.

@@ -27,7 +27,8 @@ class AIDecider:
         self.usage = {"prompt": 0, "completion": 0, "calls": 0}
         self.last_cycle = "震荡区间"   # 上一根模型报告的周期，用于选 seed/卡
         self.last_zone: dict = {}      # 最近一次确认的支撑阻力，用于 PA 特征位置归一化
-        self._cards_cache: dict[str, str] = {}  # 单局按周期缓存经验卡文本，稳住 Prompt Cache 前缀
+        # 单局按周期缓存经验卡文本及可用卡集合签名；仅当新卡跨过当前决策时间边界时刷新
+        self._cards_cache: dict[str, tuple[object, str]] = {}
         self.last_trace = None          # 最近一次调用的回放数据(prompt/卡/原始输出)
         self.extra_context = None       # 兼容原有文字回调
         self.market_provider = None
@@ -187,15 +188,37 @@ class AIDecider:
         return ZonePlan(cycle=cycle, upper=upper, lower=lower,
                         reason=str(d.get("reason", "")), skip=skip)
 
+    def _decision_time(self, ctx: pd.DataFrame) -> int | None:
+        """当前决策 K 线的时间戳（收盘时间）；优先用当前 ctx，退化才用构造时 around_time。"""
+        try:
+            if ctx is not None and "time" in getattr(ctx, "columns", ()) and len(ctx):
+                return int(ctx["time"].iloc[-1]) + int(C.get_tf()[0])
+        except Exception:
+            pass
+        return self.around_time
+
+    def _cards_signature(self, cycle: str, around_time: int | None) -> object:
+        """只反映当前时间边界下可用卡集合，未跨卡边界时缓存命中不浪费模型调用。"""
+        try:
+            from . import cards as CARDS
+            return CARDS.retrieval_signature(cycle, around_time, None)
+        except Exception:
+            return (cycle, around_time)
+
     def decide(self, ctx: pd.DataFrame, state: EpisodeState, *, phase: str = "decide") -> BarDecision:
         # 用上一根模型报告的周期选 seed 和卡（第一根用开局 plan 的周期）。
         cycle = self.last_cycle
         self._observe(ctx)
+        decision_time = self._decision_time(ctx)
+        if decision_time is not None:
+            self.around_time = decision_time
         mode = 'manage' if state.position is not None else 'decide'
         cards_text = ""
         if self.card_provider is not None:
-            if cycle in self._cards_cache:
-                cards_text = self._cards_cache[cycle]
+            sig = self._cards_signature(cycle, decision_time)
+            cached = self._cards_cache.get(cycle)
+            if cached is not None and cached[0] == sig:
+                cards_text = cached[1]
             else:
                 kwargs = {}
                 pa_feats = pa_features_from_df(ctx, zone=self.last_zone, last_n=C.CARD_RAW_BARS)
@@ -204,8 +227,8 @@ class AIDecider:
                     query_ctx["pa"] = pa_feats
                 if query_ctx and 'market_context' in inspect.signature(self.card_provider).parameters:
                     kwargs['market_context'] = query_ctx
-                cards_text = self.card_provider(cycle, self.around_time, **kwargs) or ""
-                self._cards_cache[cycle] = cards_text
+                cards_text = self.card_provider(cycle, decision_time, **kwargs) or ""
+                self._cards_cache[cycle] = (sig, cards_text)
         state_text = P.state_to_text(state)
         # 当前 ATR，用来量 TP1 够不够 MIN_TP1_ATR
         atr = 0.0

@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import dataclasses
 import datetime as dt
 import json
+import os
 import random
 import sys
 import threading
@@ -199,11 +200,80 @@ def _make_h1_provider(high_df: pd.DataFrame):
 def _save_enriched_episode(ep_dict: dict, ep_obj, extra_meta: dict) -> Path:
     STORE.ensure_dirs()
     path = C.EPISODES_DIR / f"{ep_obj.episode_id}.json"
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(ep_dict, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(ep_dict, ensure_ascii=False, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
     STORE.append_csv(ep_obj, extra_meta)
     return path
+
+
+def _step_is_ambiguous_exit(step: dict) -> bool:
+    """判断一根自动出场步是否同根同时触及保护侧与目标侧（SL-first 平局歧义）。"""
+    extra = step.get("extra") or {}
+    if extra.get("ambiguous_bar") or extra.get("sl_first_tie") or extra.get("ambiguous"):
+        return True
+    dec = step.get("decision") or {}
+    if dec.get("action") != "auto_exit":
+        return False
+    bar = step.get("bar")
+    pos = step.get("position")
+    if not isinstance(bar, (list, tuple)) or len(bar) < 4 or not isinstance(pos, dict):
+        return False
+    side = str(pos.get("side") or "").lower()
+    try:
+        sl = float(pos.get("sl"))
+        half = bool(pos.get("half_closed"))
+        tp1 = float(pos.get("tp1"))
+        tp2 = float(pos.get("tp2"))
+        hi, lo = float(bar[1]), float(bar[2])
+    except (TypeError, ValueError):
+        return False
+    target = tp2 if (half and tp2 != tp1) else tp1
+    if side == "buy":
+        hit_sl = lo <= sl
+        hit_tp = hi >= target
+    elif side == "sell":
+        hit_sl = hi >= sl
+        hit_tp = lo <= target
+    else:
+        return False
+    return bool(hit_sl and hit_tp)
+
+
+def episode_ambiguity_stats(ep: dict) -> tuple[int, float]:
+    """从 episode 元数据或步骤中提取同根 SL-first 平局歧义计数/比例。"""
+    meta = ep.get("meta") or {}
+    count = meta.get("ambiguous_bar_count")
+    if count is None:
+        steps = ep.get("steps") or []
+        count = sum(1 for s in steps if isinstance(s, dict) and _step_is_ambiguous_exit(s))
+        denom = max(1, sum(1 for s in steps if isinstance(s, dict)
+                              and (s.get("decision") or {}).get("action") == "auto_exit"))
+    else:
+        denom = max(1, len(ep.get("steps") or []))
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        count = 0
+    rate = meta.get("ambiguous_bar_rate")
+    if rate is None and count:
+        rate = count / denom if denom else 0.0
+    else:
+        try:
+            rate = float(rate) if rate is not None else (count / denom if denom else 0.0)
+        except (TypeError, ValueError):
+            rate = count / denom if denom else 0.0
+    return count, float(rate)
 
 
 def _allocate_episode_ids(count: int, save_output: bool) -> list[str]:
@@ -273,7 +343,8 @@ def run_batch(
     ep_ids = _allocate_episode_ids(total_n, save_output)
     h1_provider = _make_h1_provider(high_df)
 
-    prev_train_end, prev_test_start = C.TRAIN_END, C.TEST_START
+    scope_train_end = split_ts if split in ("train", "test") else 2**63 - 1
+    scope_test_start = scope_train_end
     card_provider = CARDS.make_provider() if use_cards else None
     started = time.monotonic()
 
@@ -326,7 +397,8 @@ def run_batch(
         if stop_event is not None and stop_event.is_set():
             return None
         start_ts = int(base_df["time"].iloc[start_i])
-        with C.timeframe_scope(interval), D.h1_provider_scope(h1_provider):
+        with C.train_split_scope(scope_train_end, scope_test_start), \
+                C.timeframe_scope(interval), D.h1_provider_scope(h1_provider):
             if decider_kind == "ai":
                 decider = AIDecider(card_provider=card_provider, around_time=start_ts)
                 model_name = LLM.model_config().get("model", "ai")
@@ -375,6 +447,7 @@ def run_batch(
                     ep_dict["real_time_readable"] = ""
 
                 usage = getattr(decider, "usage", None) or {}
+                amb_count, amb_rate = episode_ambiguity_stats(ep_dict)
                 extra_meta = {
                     "model": model_name,
                     "decider": decider_kind,
@@ -387,6 +460,8 @@ def run_batch(
                     "prompt_tokens": usage.get("prompt", 0),
                     "completion_tokens": usage.get("completion", 0),
                     "calls": usage.get("calls", 0),
+                    "ambiguous_bar_count": amb_count,
+                    "ambiguous_bar_rate": round(amb_rate, 4),
                 }
                 try:
                     extra_meta["chart"] = _chart_data(base_df, ep)
@@ -459,31 +534,23 @@ def run_batch(
                     state["active_steps"].pop(eid, None)
                     state["live_usage"].pop(eid, None)
 
-    try:
-        if split in ("train", "test"):
-            C.TRAIN_END = C.TEST_START = split_ts
-        else:
-            C.TRAIN_END = C.TEST_START = 2**63 - 1
+    if workers <= 1 or total_n <= 1:
+        for slot, (start_i, eid) in enumerate(zip(indices, ep_ids)):
+            if stop_event is not None and stop_event.is_set():
+                break
+            _run_one(slot, start_i, eid)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="bt-worker") as pool:
+            futures = [
+                pool.submit(_run_one, slot, start_i, eid)
+                for slot, (start_i, eid) in enumerate(zip(indices, ep_ids))
+            ]
+            for fut in as_completed(futures):
+                fut.result()
 
-        if workers <= 1 or total_n <= 1:
-            for slot, (start_i, eid) in enumerate(zip(indices, ep_ids)):
-                if stop_event is not None and stop_event.is_set():
-                    break
-                _run_one(slot, start_i, eid)
-        else:
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="bt-worker") as pool:
-                futures = [
-                    pool.submit(_run_one, slot, start_i, eid)
-                    for slot, (start_i, eid) in enumerate(zip(indices, ep_ids))
-                ]
-                for fut in as_completed(futures):
-                    fut.result()
-
-        if verbose and sys.stderr.isatty():
-            sys.stderr.write("\n")
-            sys.stderr.flush()
-    finally:
-        C.TRAIN_END, C.TEST_START = prev_train_end, prev_test_start
+    if verbose and sys.stderr.isatty():
+        sys.stderr.write("\n")
+        sys.stderr.flush()
 
     return [ordered_results[k] for k in sorted(ordered_results)]
 

@@ -8,13 +8,55 @@ from __future__ import annotations
 import csv
 import dataclasses
 import datetime as dt
+import io
 import json
+import os
 import threading
 from pathlib import Path
 from . import config as C
 from .engine import Episode
 
 _csv_lock = threading.Lock()
+
+
+def _atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8") -> None:
+    """Sibling temp file + flush + fsync + os.replace：崩溃时不留下半截文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding=encoding, newline="") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _repair_csv_text(text: str) -> str:
+    """丢弃历史上可能残留的半截尾行，保证后续追加从完整行开始。"""
+    if not text:
+        return ""
+    if not text.endswith(("\n", "\r")):
+        lines = text.splitlines(keepends=True)
+        # 最后一行没有换行符，视为上次崩溃留下的截断行，丢弃
+        text = "".join(lines[:-1])
+    if not text:
+        return ""
+    # 校验最后一条完整记录的列数；异常则丢弃该行
+    lines = text.splitlines(keepends=True)
+    if lines:
+        try:
+            last_rows = list(csv.reader([lines[-1]]))
+        except csv.Error:
+            last_rows = []
+        if not last_rows or len(last_rows[0]) != len(CSV_FIELDS):
+            text = "".join(lines[:-1])
+    return text
 
 
 def ensure_dirs():
@@ -34,13 +76,13 @@ def _episode_to_dict(ep: Episode) -> dict:
 
 
 def save_episode(ep: Episode, extra_meta: dict | None = None) -> Path:
-    """写 episodes/ep_XXXX.json，返回路径。"""
+    """写 episodes/ep_XXXX.json（原子写入），返回路径。"""
     ensure_dirs()
     d = _episode_to_dict(ep)
     if extra_meta:
         d["meta"] = extra_meta
     path = C.EPISODES_DIR / f"{ep.episode_id}.json"
-    path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(path, json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
     append_csv(ep, extra_meta)
     return path
 
@@ -72,14 +114,18 @@ def append_csv(ep: Episode, extra_meta: dict | None = None):
         "completion_tokens": extra_meta.get("completion_tokens", ""),
         "calls": extra_meta.get("calls", ""),
     }
-    new_file = not C.EPISODES_CSV.exists()
     with _csv_lock:
-        new_file = not C.EPISODES_CSV.exists()
-        with C.EPISODES_CSV.open("a", encoding="utf-8-sig", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
-            if new_file:
-                w.writeheader()
-            w.writerow(row)
+        existing = ""
+        if C.EPISODES_CSV.exists():
+            existing = _repair_csv_text(C.EPISODES_CSV.read_text(encoding="utf-8-sig"))
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=CSV_FIELDS, lineterminator="\n")
+        if not existing:
+            w.writeheader()
+        elif not existing.endswith("\n"):
+            existing += "\n"
+        w.writerow(row)
+        _atomic_write_text(C.EPISODES_CSV, existing + buf.getvalue(), encoding="utf-8-sig")
 
 
 def load_episode(episode_id: str) -> dict:

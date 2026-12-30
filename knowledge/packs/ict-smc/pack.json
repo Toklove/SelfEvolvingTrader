@@ -2,9 +2,58 @@
   "id": "ict-smc",
   "name": "ICT / Smart Money Concepts",
   "name_zh": "ICT / 聪明钱结构 (SMC)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Self-Evolving Trader",
   "description": "Liquidity sweeps, Break of Structure (BOS), Change of Character (CHoCH), Fair Value Gaps (FVG), Order Blocks, and Premium/Discount arrays.",
   "description_zh": "流动性扫损、结构突破 (BOS)、性质转换 (CHoCH)、公允价值缺口 (FVG)、订单块 (OB) 与溢价/折价区执行。",
-  "tags": ["ict", "smc", "fvg", "order-block", "liquidity"]
+  "tags": [
+    "ict",
+    "smc",
+    "fvg",
+    "order-block",
+    "liquidity"
+  ],
+  "system_role": {
+    "en": "ICT / Smart Money Concepts (SMC) trading analyst",
+    "zh": "ICT / 聪明钱结构（SMC）交易分析师"
+  },
+  "regime_labels": {
+    "en": {
+      "trend_up": "Bullish Displacement",
+      "trend_down": "Bearish Displacement",
+      "range": "Consolidation Liquidity Pool",
+      "climax": "Liquidity Sweep",
+      "breakout": "Market Structure Shift"
+    },
+    "zh": {
+      "trend_up": "看涨位移",
+      "trend_down": "看跌位移",
+      "range": "流动性池整理",
+      "climax": "流动性扫损",
+      "breakout": "市场结构转换"
+    }
+  },
+  "entry_checklist": {
+    "en": [
+      "Identify the higher-timeframe Draw on Liquidity (DOL): equal highs/lows, prior session extremes, unfilled FVG.",
+      "Require a liquidity sweep (BSL/SSL) before counter-trend reversals; avoid entering blind mid-range.",
+      "Confirm displacement: 1-3 energetic bodies closing through structure, leaving a 3-candle FVG or clear Order Block.",
+      "Buy only in Discount (below 50% equilibrium of the dealing range), sell only in Premium (above 50%).",
+      "For continuation entries, wait for BOS body close or MSS retest; place stop entry beyond the displacement bar.",
+      "Invalidation: structural stop beyond the sweep extreme or opposite side of the Order Block; skip if liquidity is untouched or overlapping dojis dominate."
+    ],
+    "zh": [
+      "先定位大周期流动性方向（DOL）：等高点/等低点、前一时段极值、未回补 FVG。",
+      "逆势反转必须先看到流动性扫损（BSL/SSL）；区间中部未扫损时不盲目入场。",
+      "确认位移：1-3 根强实体收过结构，留下三棒 FVG 或清晰订单块（OB）。",
+      "只在折价区（区间 50% 中轴下方）做多，只在溢价区（中轴上方）做空。",
+      "顺势入场等待 BOS 实体突破或 MSS 回踩确认，止损放在位移棒或结构外侧。",
+      "失效条件：止损必须位于扫损极值或订单块另一侧之外；流动性未被扫、K 线粘连重叠时保持 hold/skip。"
+    ]
+  },
+  "rule_hints": {
+    "preferred_rr": 1.5,
+    "style_notes_en": "Let liquidity be swept first, then trade the displacement/MSS with a structural stop; never fade mid-range chop.",
+    "style_notes_zh": "先等流动性被扫，再顺着位移/MSS 做结构单；不在区间中部无扫损粘连处逆势接单。"
+  }
 }

@@ -1,14 +1,40 @@
 [Reference guide — Wyckoff Market Cycles Strategy Pack]
 
-1. Four Wyckoff Phases & Effort vs. Result
+1. Core Philosophy & Four Wyckoff Phases
+- Markets move in cause-and-effect cycles: Accumulation, Markup, Distribution, Markdown.
+- Wyckoff analysis combines price spread, volume, and closing position (VSA) to infer whether Smart Money is accumulating, distributing, or marking price up/down.
 - Accumulation (Trading Range after decline): Selling Climax (SC), Automatic Rally (AR), Secondary Tests (ST) with shrinking downside volume/CVD, Spring (shakeout below support with swift reclaim), Sign of Strength (SOS), and Last Point of Support (LPS).
 - Distribution (Trading Range after advance): Buying Climax (BC), Automatic Reaction (AR), Upthrust / UTAD (failed breakout above resistance with bearish CVD absorption), Sign of Weakness (SOW), and Last Point of Supply (LPSY).
-- Markup / Markdown map directly to `Bull Spike` / `Bull Channel` and `Bear Spike` / `Bear Channel`.
+- Markup / Markdown map directly to `Bull Spike` / `Bull Channel` and `Bear Spike` / `Bear Channel`; accumulation/distribution ranges map to `Trading Range`.
 
-2. Entry Triggers & Volume/CVD Confirmation
-- Spring / UTAD reversals require swift close back inside the range + confirming delta/CVD shift; place stop-entry beyond the confirmation bar with structural SL outside the Spring low or UTAD high.
-- LPS / LPSY pullbacks on declining volume after an SOS/SOW breakout offer highest-probability with-trend entries (`place_stop`).
-- Effort vs. Result anomaly: huge volume spike with narrow candle spread and failing CVD warns of absorption near boundaries.
+2. Effort vs. Result & Volume/CVD Clues
+- Effort vs. Result is the heart of Wyckoff: compare volume (effort) with candle spread and close (result).
+- High volume with narrow spread and weak close = absorption / supply overwhelming demand near resistance.
+- High volume with wide spread and strong close = genuine demand / breakout follow-through.
+- Shrinking volume on a pullback to support (LPS) or resistance (LPSY) = healthy test with low supply/demand.
+- Spring / UTAD reversals require a swift close back inside the range plus confirming delta/CVD shift (absorption) before entry.
+- Avoid trading mid-range chop during Phase B building of cause; wait for the terminal shakeout or SOS/SOW confirmation.
 
-3. Targets & Risk Management
-- Use cause-and-effect range height projection (Measured Move) for TP1/TP2; do not chase mid-range chop during Phase B building of cause.
+3. Entry Triggers & Order Placement
+- Spring reversal: wait for price to undercut range support, reclaim back inside, and close strongly; place a stop-entry beyond the confirmation bar with structural SL outside the Spring low.
+- UTAD reversal: wait for a failed breakout above range resistance and close back inside with negative CVD; place a stop-entry below the confirmation bar with SL beyond the UTAD high.
+- SOS/SOW continuation: after a strong breakout, wait for the LPS/LPSY pullback on declining volume and use `place_stop` with the trend.
+- Tests (ST) with shrinking downside volume/CVD near support can be accumulated on a confirmed reclaim, but never before a reclaim candle closes.
+- If effort and result diverge repeatedly at a boundary without a clean confirmation, hold or skip rather than guess direction.
+
+4. Targets & Risk Management
+- Use cause-and-effect range height projection (Measured Move) for TP1/TP2: project the accumulation/distribution range height from the breakout point.
+- Place structural SL beyond the Spring low, UTAD high, LPS/LPSY swing extreme, or the opposite side of the trading range.
+- Do not chase mid-range chop during Phase B building of cause; preserve capital for the high-probability terminal test or SOS/SOW.
+- Respect the engine's minimum TP1 ATR distance and structural stop rule; target real volume/structure levels rather than scalping.
+
+5. Practical Checklist
+- Which Wyckoff phase is the chart in: accumulation, markup, distribution or markdown?
+- Is there an effort-vs-result anomaly (volume vs. spread/close) at the boundary?
+- Has a Spring/UTAD reclaimed the range with confirming delta/CVD?
+- Is an SOS/SOW breakout being tested by a low-volume LPS/LPSY?
+- Are SL and TP1/TP2 placed beyond structure and at measured-move targets?
+- Does the cycle field report one of the five canonical labels?
+
+6. Methodology Regime Labels
+- Markup (trend_up), Markdown (trend_down), Accumulation-Reaccumulation Range (range), Buying-Selling Climax (climax), Sign of Strength-Weakness (breakout). Always map these back to the five canonical cycle labels in the output JSON.

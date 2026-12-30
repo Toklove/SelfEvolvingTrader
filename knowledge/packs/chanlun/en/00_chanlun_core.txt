@@ -1,11 +1,34 @@
 [Reference guide — Chan Theory (Chanlun) Strategy Pack]
 
-1. Multi-Timeframe Structure (Zhongshu & Divergence)
-- Use the higher timeframe (H1) to identify the primary Pivot/Consolidation Hub (Zhongshu) and trend direction; use the primary timeframe (M15) to refine strokes, fractals, and buy/sell points.
-- 1st Buy/Sell Point: terminal trend divergence (new price extreme with weakening momentum/CVD compared to the prior departure leg) confirmed by a strong bottom/top fractal.
-- 2nd Buy/Sell Point: first pullback after the 1st buy/sell that fails to break the prior extreme (higher low / lower high) — higher win rate than catching the first knife.
-- 3rd Buy/Sell Point: decisive departure leg out of a Zhongshu followed by a pullback whose extreme does NOT re-enter the Zhongshu range — premier trend-continuation setup (`place_stop`).
+1. Core Philosophy & Multi-Timeframe Structure
+- Chan Theory structures price through fractals (top/bottom patterns), strokes (bi), segments, and Pivots / Consolidation Hubs (Zhongshu).
+- Use the higher timeframe (H1) to identify the primary Zhongshu and trend direction; use the primary timeframe (M15) to refine fractals, strokes, and buy/sell points.
+- A Zhongshu is the overlap range of at least three consecutive strokes; price oscillating inside it maps to `Trading Range`.
+- A trend consists of departure legs leaving one Zhongshu and entering the next in the same direction; momentum is compared between those departure legs.
+- Divergence (Beichi) compares the strength of the latest departure leg with the previous one: price makes a new extreme while momentum/CVD weakens.
 
-2. Risk & Cycle Mapping
+2. Three Classes of Buy/Sell Points
+- 1st Buy/Sell Point (1B/1S): terminal trend divergence (new price extreme with weakening momentum/CVD compared to the prior departure leg) confirmed by a strong bottom/top fractal. Counter-trend, so demand clear Beichi and a structural stop.
+- 2nd Buy/Sell Point (2B/2S): first pullback after the 1st buy/sell that fails to break the prior extreme (higher low / lower high) — higher win rate than catching the first knife.
+- 3rd Buy/Sell Point (3B/3S): decisive departure leg out of a Zhongshu followed by a pullback whose extreme does NOT re-enter the Zhongshu range — the premier trend-continuation setup (`place_stop`).
+- Entry preference: 3rd buy/sell continuation first, 2nd buy/sell pullbacks second, 1st buy/sell only with explicit divergence and a clear reversal fractal.
+- Avoid trading inside tight mid-Zhongshu overlap; wait for a departure leg or a clean fractal at the boundary.
+
+3. Risk, Targets & Cycle Mapping
 - Map Zhongshu consolidation to `Trading Range`, departure legs after 3rd buy/sell to `Bull/Bear Spike` or `Bull/Bear Channel`.
-- Structural SL sits beyond the fractal extreme or inside the invalidated Zhongshu boundary; avoid trading inside tight mid-Zhongshu overlap.
+- Structural SL sits beyond the fractal extreme or inside the invalidated Zhongshu boundary; never place a stop inside the Zhongshu chop.
+- TP1 targets the next Zhongshu boundary or prior stroke extreme (>= min ATR and R:R); TP2 targets the measured departure leg or the next major Zhongshu.
+- A 1st buy/sell is only valid if the divergence is obvious in both price structure and CVD/momentum; otherwise hold.
+- Respect the engine's minimum TP1 ATR distance and structural stop rule; avoid scalping inside a Zhongshu.
+
+4. Practical Checklist
+- What is the H1 Zhongshu and trend direction?
+- Which kind of buy/sell point is forming: 1B/1S, 2B/2S or 3B/3S?
+- Is there confirmed Beichi (price extreme vs. weaker momentum/CVD)?
+- For 3B/3S, does the pullback stay strictly outside the Zhongshu?
+- Is the structural stop beyond the fractal extreme / invalidated Zhongshu?
+- Does the cycle field still use one of the five canonical labels?
+
+5. Methodology Regime Labels
+- Uptrend Structure (trend_up), Downtrend Structure (trend_down), Zhongshu Consolidation (range), Beichi Climax (climax), 3rd Buy/Sell Point Breakout (breakout). Always map these back to the five canonical cycle labels in the output JSON.
+- Also known in Chinese as 三类买卖点 (1B/1S, 2B/2S, 3B/3S); always map them back to the canonical cycle keys.

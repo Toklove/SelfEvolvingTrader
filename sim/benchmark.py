@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from html import escape
 import json
 import math
+import random
+import re
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +28,7 @@ from . import config as C
 from .engine import ExecutionCosts
 from .fetch_binance import data_file_path, fetch_pair, load_bars_with_indicators
 from .report import load_episodes, summarize_episodes
-from .runner import run_batch
+from .runner import episode_ambiguity_stats, run_batch
 
 
 PALETTE = [
@@ -62,6 +64,189 @@ def extract_equity_curve(episodes: list[dict[str, Any]]) -> list[float]:
     return curve
 
 
+def _episode_finite_R(ep: dict[str, Any]) -> float | None:
+    r = ep.get("net_R")
+    if r is None:
+        r = ep.get("result_R")
+    if r is None:
+        return None
+    try:
+        val = float(r)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def series_returns(episodes: list[dict[str, Any]]) -> list[float]:
+    return [r for ep in episodes if (r := _episode_finite_R(ep)) is not None]
+
+
+def _episode_seed(ep: dict[str, Any]) -> Any:
+    for key in ("seed", "_seed", "_bench_seed"):
+        if ep.get(key) is not None:
+            return ep.get(key)
+    meta = ep.get("meta") or {}
+    if isinstance(meta, dict) and meta.get("seed") is not None:
+        return meta.get("seed")
+    return None
+
+
+def _episode_pair_keys(episodes: list[dict[str, Any]]) -> list[tuple]:
+    """Stable per-episode key: (seed, episode_id, occurrence) or positional fallback."""
+    seen: dict[tuple, int] = {}
+    keys: list[tuple] = []
+    for idx, ep in enumerate(episodes):
+        if not isinstance(ep, dict):
+            keys.append(("__index__", idx))
+            continue
+        eid = str(ep.get("episode_id") or "")
+        seed = _episode_seed(ep)
+        if eid:
+            base_key = (seed, eid)
+            occ = seen.get(base_key, 0)
+            seen[base_key] = occ + 1
+            keys.append((seed, eid, occ))
+        else:
+            keys.append(("__index__", idx))
+    return keys
+
+
+def _paired_deltas(base_episodes: list[dict[str, Any]],
+                   candidate_episodes: list[dict[str, Any]]) -> list[float]:
+    """Pair episodes by (seed, episode_id, occurrence); include only pairs finite on BOTH sides.
+
+    Never filters one side independently before zipping (which would shift all subsequent
+    pairs when an episode has None/NaN net_R). Falls back to raw positional zip only when
+    no episode keys overlap (e.g. --compare directories with arbitrary distinct IDs).
+    """
+    base_keys = _episode_pair_keys(base_episodes)
+    cand_keys = _episode_pair_keys(candidate_episodes)
+    cand_by_key = {key: _episode_finite_R(ep) for key, ep in zip(cand_keys, candidate_episodes)}
+    if set(base_keys) & set(cand_by_key):
+        deltas: list[float] = []
+        for key, base_ep in zip(base_keys, base_episodes):
+            if key not in cand_by_key:
+                continue
+            base_r = _episode_finite_R(base_ep)
+            cand_r = cand_by_key[key]
+            if base_r is None or cand_r is None:
+                continue
+            deltas.append(cand_r - base_r)
+        return deltas
+    # Positional fallback: iterate raw pairs BEFORE filtering so one missing/NaN side
+    # drops only that exact pair instead of misaligning all following episodes.
+    deltas = []
+    for base_ep, cand_ep in zip(base_episodes, candidate_episodes):
+        base_r = _episode_finite_R(base_ep)
+        cand_r = _episode_finite_R(cand_ep)
+        if base_r is None or cand_r is None:
+            continue
+        deltas.append(cand_r - base_r)
+    return deltas
+
+
+def bootstrap_ci95(deltas: list[float], *, n_boot: int = 2000, seed: int = 20260410) -> tuple[float | None, float | None]:
+    if not deltas:
+        return None, None
+    n = len(deltas)
+    if n_boot <= 0:
+        return None, None
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        total = 0.0
+        for _ in range(n):
+            total += deltas[rng.randrange(n)]
+        means.append(total / n)
+    means.sort()
+    lo_idx = int(0.025 * (len(means) - 1))
+    hi_idx = int(0.975 * (len(means) - 1))
+    return means[lo_idx], means[hi_idx]
+
+
+def paired_permutation_pvalue(deltas: list[float], *, max_exact_n: int = 14,
+                              n_resamples: int = 4000, seed: int = 20260411) -> float | None:
+    """Two-sided paired sign-flip permutation p-value for mean delta != 0."""
+    n = len(deltas)
+    if n == 0:
+        return None
+    obs = abs(sum(deltas) / n)
+    eps = 1e-12
+    if n <= max_exact_n:
+        extreme = 0
+        total = 1 << n
+        for mask in range(total):
+            s = 0.0
+            for i, d in enumerate(deltas):
+                s += d if (mask >> i) & 1 else -d
+            if abs(s / n) >= obs - eps:
+                extreme += 1
+        return extreme / total
+    rng = random.Random(seed)
+    extreme = 0
+    for _ in range(n_resamples):
+        s = 0.0
+        for d in deltas:
+            s += d if rng.random() < 0.5 else -d
+        if abs(s / n) >= obs - eps:
+            extreme += 1
+    return (extreme + 1) / (n_resamples + 1)
+
+
+def paired_comparison_stats(base_episodes: list[dict[str, Any]],
+                            candidate_episodes: list[dict[str, Any]] | None = None, *,
+                            base_label: str = "Baseline",
+                            candidate_label: str = "Candidate",
+                            min_samples: int = 5,
+                            n_boot: int = 2000) -> dict[str, Any]:
+    """Paired bootstrap 95% CI + two-sided sign/permutation test for A/B delta R."""
+    if candidate_episodes is None:
+        # Allow passing precomputed deltas via a list of floats
+        deltas = [float(x) for x in base_episodes if isinstance(x, (int, float))]
+    else:
+        deltas = _paired_deltas(base_episodes, candidate_episodes)
+    n = len(deltas)
+    delta_mean = (sum(deltas) / n) if n else 0.0
+    ci_low, ci_high = bootstrap_ci95(deltas, n_boot=n_boot)
+    p_value = paired_permutation_pvalue(deltas)
+    insufficient = n < min_samples
+    if n == 0 or ci_low is None or ci_high is None or p_value is None:
+        significant = False
+    else:
+        ci_excludes_zero = (ci_low > 0 and ci_high > 0) or (ci_low < 0 and ci_high < 0)
+        significant = (not insufficient) and ci_excludes_zero and (p_value < 0.05)
+    return {
+        "baseline": base_label,
+        "candidate": candidate_label,
+        "n": n,
+        "n_pairs": n,
+        "delta_mean_R": round(delta_mean, 6),
+        "ci95_low": None if ci_low is None else round(ci_low, 6),
+        "ci95_high": None if ci_high is None else round(ci_high, 6),
+        "p_value": None if p_value is None else round(p_value, 6),
+        "significant_95": bool(significant),
+        "insufficient_samples": bool(insufficient),
+        "test": "two-sided paired sign-permutation; bootstrap percentile 95% CI",
+    }
+
+
+def _series_ambiguity(episodes: list[dict[str, Any]]) -> tuple[int, float, int]:
+    total_count = 0
+    exit_total = 0
+    trades = 0
+    for ep in episodes:
+        count, _rate = episode_ambiguity_stats(ep)
+        steps = ep.get("steps") or []
+        exits = sum(1 for s in steps if isinstance(s, dict)
+                    and (s.get("decision") or {}).get("action") == "auto_exit")
+        total_count += max(0, int(count))
+        exit_total += max(0, exits)
+        if _episode_finite_R(ep) is not None:
+            trades += 1
+    denom = trades or len(episodes) or 1
+    return total_count, total_count / max(1, denom), exit_total
+
+
 def build_series(
     label: str,
     episodes: list[dict[str, Any]],
@@ -75,6 +260,10 @@ def build_series(
         (usage.get("prompt_tokens", 0) / 1_000_000.0) * input_price_per_1m
         + (usage.get("completion_tokens", 0) / 1_000_000.0) * output_price_per_1m
     )
+    amb_count, amb_rate, _ = _series_ambiguity(episodes)
+    summary = dict(summary)
+    summary["ambiguous_bar_count"] = int(amb_count)
+    summary["ambiguous_bar_rate"] = round(amb_rate, 4)
     return BenchmarkSeries(
         label=label,
         episodes=episodes,
@@ -100,15 +289,17 @@ def format_markdown_table(
         lines.extend([f"*{subtitle}*", ""])
 
     lines.append(
-        "| Variant | Episodes (Traded) | Win Rate | Avg Net R | Total Net R | Profit Factor | Max DD (R) | Friction Drag | Tokens (Est. USD) |"
+        "| Variant | Episodes (Traded) | Win Rate | Avg Net R | Total Net R | Profit Factor | Max DD (R) | Friction Drag | Ambiguous SL-first Bars | Tokens (Est. USD) |"
     )
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
 
     for s in series_list:
         m = s.summary
         usage = m.get("llm_usage") or {}
         toks = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
         tok_txt = f"{toks:,} (${s.est_cost_usd:.3f})" if toks else "0 ($0.000)"
+        amb_count = int(m.get("ambiguous_bar_count", 0) or 0)
+        amb_rate = float(m.get("ambiguous_bar_rate", 0.0) or 0.0)
         lines.append(
             f"| **{s.label}** "
             f"| {m['episodes_total']} ({m['traded_count']}) "
@@ -118,6 +309,7 @@ def format_markdown_table(
             f"| {_fmt_pf(m['profit_factor'])} "
             f"| -{m['max_drawdown_R']:.2f}R "
             f"| -{m['total_cost_R']:.2f}R "
+            f"| {amb_count} ({amb_rate * 100:.1f}%) "
             f"| {tok_txt} |"
         )
 
@@ -133,7 +325,38 @@ def format_markdown_table(
             d_pf = "—"
         lines.append(
             f"| **Δ ({series_list[1].label} vs. {series_list[0].label})** "
-            f"| — | {d_wr:+.1f} pp | {d_avg:+.3f}R | **{d_tot:+.2f}R** | {d_pf} | {d_dd:+.2f}R | — | — |"
+            f"| — | {d_wr:+.1f} pp | {d_avg:+.3f}R | **{d_tot:+.2f}R** | {d_pf} | {d_dd:+.2f}R | — | — | — |"
+        )
+
+    lines.extend(["", "### Statistical Rigor & Intrabar Tie Ambiguity", ""])
+    for s in series_list:
+        m = s.summary
+        lines.append(
+            f"- **{s.label}** — `ambiguous_bar_count`={int(m.get('ambiguous_bar_count', 0) or 0)}, "
+            f"`ambiguous_bar_rate`={float(m.get('ambiguous_bar_rate', 0.0) or 0.0):.4f} "
+            f"(same-bar SL/TP both touched; SL-first default sensitivity)"
+        )
+    if len(series_list) == 2:
+        stats = paired_comparison_stats(series_list[0].episodes, series_list[1].episodes,
+                                        base_label=series_list[0].label,
+                                        candidate_label=series_list[1].label)
+        lines.append("")
+        lines.append(
+            f"- Paired A/B comparison ({stats['candidate']} − {stats['baseline']}): "
+            f"`n_pairs`={stats['n']}, `delta_mean_R`={stats['delta_mean_R']:+.4f}R"
+        )
+        if stats["ci95_low"] is not None and stats["ci95_high"] is not None:
+            lines.append(
+                f"- Paired bootstrap 95% CI: `ci95_low`={stats['ci95_low']:+.4f}R, "
+                f"`ci95_high`={stats['ci95_high']:+.4f}R"
+            )
+        if stats["p_value"] is not None:
+            lines.append(f"- Two-sided paired sign/permutation test `p_value`={stats['p_value']:.4f}")
+        if stats["insufficient_samples"]:
+            lines.append("- `insufficient_samples`: true (n < 5) — treat delta R and significance as exploratory")
+        lines.append(
+            f"- `significant_95`: {str(bool(stats['significant_95'])).lower()} "
+            f"(requires n ≥ 5, 95% CI excluding 0, and p < 0.05)"
         )
 
     lines.append("")
@@ -270,13 +493,52 @@ def write_benchmark_artifacts(
                 "label": s.label,
                 "est_cost_usd": s.est_cost_usd,
                 "equity_curve": s.equity_curve,
+                "ambiguous_bar_count": int(s.summary.get("ambiguous_bar_count", 0) or 0),
+                "ambiguous_bar_rate": float(s.summary.get("ambiguous_bar_rate", 0.0) or 0.0),
                 "summary": s.summary,
             }
             for s in series_list
         ],
     }
+    stats = None
+    if len(series_list) == 2:
+        stats = paired_comparison_stats(
+            series_list[0].episodes, series_list[1].episodes,
+            base_label=series_list[0].label, candidate_label=series_list[1].label,
+        )
+        payload["statistics"] = stats
+        payload["comparison"] = dict(stats)
+        # Also expose top-level convenience keys for machine readers
+        for key in ("delta_mean_R", "ci95_low", "ci95_high", "p_value",
+                    "significant_95", "insufficient_samples", "n_pairs"):
+            payload[key] = stats[key]
+    elif len(series_list) > 2:
+        payload["statistics"] = {"comparisons": [
+            paired_comparison_stats(
+                series_list[0].episodes, s.episodes,
+                base_label=series_list[0].label, candidate_label=s.label,
+            )
+            for s in series_list[1:]
+        ]}
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"markdown": md_path, "svg": svg_path, "json": json_path}
+
+
+def _resolve_cli_seeds(seeds_arg: str | None, base_seed: int, repeats: int = 1) -> list[int]:
+    if seeds_arg is not None and str(seeds_arg).strip():
+        vals: list[int] = []
+        for part in re.split(r"[,\s]+", str(seeds_arg).strip()):
+            if not part:
+                continue
+            try:
+                vals.append(int(part))
+            except ValueError as exc:
+                raise ValueError(f"Invalid seed {part!r}; use comma-separated integers, e.g. --seeds 42,43,44") from exc
+        if not vals:
+            raise ValueError("--seeds must contain at least one integer seed")
+        return list(dict.fromkeys(vals))
+    n = max(1, int(repeats or 1))
+    return [int(base_seed) + i for i in range(n)]
 
 
 def _parse_compare_specs(specs: list[str]) -> list[tuple[str, Path]]:
@@ -305,6 +567,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", default="walkforward", choices=["balanced", "walkforward", "random"])
     parser.add_argument("--split", default="test", choices=["test", "train", "all"])
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seeds", default=None,
+                        help="Comma-separated seeds for multi-seed paired evaluation, e.g. --seeds 42,43,44")
+    parser.add_argument("--repeats", type=int, default=1,
+                        help="Repeat evaluation with consecutive seeds starting at --seed (single-seed default: 1)")
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--spread-bps", type=float, default=0.5)
     parser.add_argument("--slippage-bps", type=float, default=1.5)
@@ -342,25 +608,40 @@ def main(argv: list[str] | None = None) -> int:
         high_df = load_bars_with_indicators(high_path, high_iv)
         costs = ExecutionCosts(spread=args.spread_bps, slippage=args.slippage_bps, commission=args.commission_bps)
         workers = args.workers if args.workers is not None else (4 if args.decider == "ai" else 1)
+        try:
+            seeds = _resolve_cli_seeds(args.seeds, args.seed, args.repeats)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
 
-        common = dict(
-            symbol=args.symbol, interval=args.interval, source=args.source,
-            decider_kind=args.decider, n_episodes=args.episodes, mode=args.mode,
-            seed=args.seed, split=args.split, evolve=False, save_output=False,
-            costs=costs, workers=workers, verbose=True,
-        )
-        print(f"[Benchmark 1/2] Running Baseline (No Cards) on {args.symbol} {args.interval} ({args.split})...")
-        ep_base = run_batch(base_df, high_df, use_cards=False, **common)
-        print(f"[Benchmark 2/2] Running Evolved (With Cards) on {args.symbol} {args.interval} ({args.split})...")
-        ep_evol = run_batch(base_df, high_df, use_cards=True, **common)
+        ep_base_all: list[dict[str, Any]] = []
+        ep_evol_all: list[dict[str, Any]] = []
+        for idx, run_seed in enumerate(seeds, 1):
+            common = dict(
+                symbol=args.symbol, interval=args.interval, source=args.source,
+                decider_kind=args.decider, n_episodes=args.episodes, mode=args.mode,
+                seed=run_seed, split=args.split, evolve=False, save_output=False,
+                costs=costs, workers=workers, verbose=True,
+            )
+            print(f"[Benchmark 1/2] Running Baseline (No Cards) on {args.symbol} {args.interval} ({args.split}) seed={run_seed} ({idx}/{len(seeds)})...")
+            base_run = run_batch(base_df, high_df, use_cards=False, **common)
+            print(f"[Benchmark 2/2] Running Evolved (With Cards) on {args.symbol} {args.interval} ({args.split}) seed={run_seed} ({idx}/{len(seeds)})...")
+            evol_run = run_batch(base_df, high_df, use_cards=True, **common)
+            for ep in (*base_run, *evol_run):
+                if isinstance(ep, dict):
+                    ep.setdefault("meta", {})
+                    if isinstance(ep["meta"], dict):
+                        ep["meta"]["seed"] = run_seed
+            ep_base_all.extend(base_run)
+            ep_evol_all.extend(evol_run)
 
         series_list = [
-            build_series("Baseline (No Cards)", ep_base, input_price_per_1m=args.input_price, output_price_per_1m=args.output_price),
-            build_series("Evolved (With Cards)", ep_evol, input_price_per_1m=args.input_price, output_price_per_1m=args.output_price),
+            build_series("Baseline (No Cards)", ep_base_all, input_price_per_1m=args.input_price, output_price_per_1m=args.output_price),
+            build_series("Evolved (With Cards)", ep_evol_all, input_price_per_1m=args.input_price, output_price_per_1m=args.output_price),
         ]
         title = f"{args.symbol.upper()} {args.interval} Out-of-Sample Ablation (No Cards vs. Evolved)"
+        seed_txt = f"seeds={','.join(str(s) for s in seeds)}" if len(seeds) > 1 else f"seed={seeds[0]}"
         subtitle = (
-            f"split={args.split} · mode={args.mode} · seed={args.seed} · "
+            f"split={args.split} · mode={args.mode} · {seed_txt} · "
             f"friction={args.spread_bps}/{args.slippage_bps}/{args.commission_bps} bps (spread/slip/fee)"
         )
 

@@ -4,6 +4,8 @@ import contextvars
 import datetime as _dt
 import json
 import os
+import sys
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -203,8 +205,44 @@ def _load_dates(path):
     return timestamp('train_end'), start, end
 
 
-TRAIN_END, SAMPLE_START, SAMPLE_END = _load_dates(Path(__file__).with_name('local_dates.json'))
-TEST_START = TRAIN_END
+_LOADED_TRAIN_END, SAMPLE_START, SAMPLE_END = _load_dates(Path(__file__).with_name('local_dates.json'))
+# 训练/测试分界点使用 ContextVar 作用域隔离，避免并发回测线程互相覆盖全局变量。
+# 保留模块级 TRAIN_END / TEST_START 的读取与 monkeypatch 赋值兼容（见文件末尾的模块代理）。
+_DEFAULT_TRAIN_END = _LOADED_TRAIN_END
+_DEFAULT_TEST_START = _LOADED_TRAIN_END
+_TRAIN_END_BASE = _DEFAULT_TRAIN_END
+_TEST_START_BASE = _DEFAULT_TEST_START
+_TRAIN_SPLIT_CTX: contextvars.ContextVar[tuple[int, int] | None] = contextvars.ContextVar(
+    "trader_train_split_ctx", default=None
+)
+
+
+def get_train_end() -> int:
+    """返回当前线程/协程上下文生效的 TRAIN_END（无作用域时回退模块级值）。"""
+    scoped = _TRAIN_SPLIT_CTX.get()
+    if scoped is not None:
+        return scoped[0]
+    return _TRAIN_END_BASE
+
+
+def get_test_start() -> int:
+    """返回当前线程/协程上下文生效的 TEST_START（无作用域时回退模块级值）。"""
+    scoped = _TRAIN_SPLIT_CTX.get()
+    if scoped is not None:
+        return scoped[1]
+    return _TEST_START_BASE
+
+
+@contextlib.contextmanager
+def train_split_scope(train_end: int, test_start: int | None = None):
+    """在当前线程/协程内隔离训练/测试分界点，不改写进程全局变量。"""
+    if test_start is None:
+        test_start = train_end
+    token = _TRAIN_SPLIT_CTX.set((int(train_end), int(test_start)))
+    try:
+        yield (int(train_end), int(test_start))
+    finally:
+        _TRAIN_SPLIT_CTX.reset(token)
 
 # 一局参数
 WARMUP_BARS = 200               # AI 开局先看多少根（给出上下价和周期）
@@ -233,6 +271,10 @@ CARD_LOSS_R = 0.0              # R < 这个值 = 亏卡（R==0 不发）
 COMPRESS_TRIGGER = 45          # 某周期盈利卡或亏损卡攒到这个数 -> 压缩一次
 COMPRESS_KEEP = 30            # 压缩后每侧留几张（让 AI 选）
 OVERLAP_EXCLUDE_DAYS = 0        # 0 = 关闭时间窗口排除；>0 时排除与当前局前后各 N 天重叠的卡
+CARD_DECAY_HALF_LIFE_DAYS = float(os.environ.get("CARD_DECAY_HALF_LIFE_DAYS", "90.0") or 90.0)
+# 0/负数关闭近重复抑制；同一品种/周期/形态且内容高度相似、时间相差小于该小时数的卡只发一张
+CARD_DEDUP_MIN_HOURS = float(os.environ.get("CARD_DEDUP_MIN_HOURS", "24.0") or 24.0)
+CARD_LANG_BOOST = 0.08          # 发卡时优先匹配当前 PROMPT_LANG 的小幅排序加成（无匹配语言时仍可兜底）
 COMPRESSED_OUT_DIR = CARDS_DIR / "compressed_out"   # 被压缩掉的卡归档到这里（不删）
 COMPRESS_LOG = CARDS_DIR / "_compress_log.jsonl"     # 每次压缩记录：留谁删谁+AI理由
 # 经验卡里的 K 线（大小周期都一样）：共看 CARD_HIST_BARS 根，
@@ -264,3 +306,42 @@ SLIPPAGE_BPS = float(os.environ.get("SLIPPAGE_BPS", "0.0") or 0.0)   # 每边平
 COMMISSION_BPS = float(os.environ.get("COMMISSION_BPS", "0.0") or 0.0)  # 单边成交额费率
 # 同一根 K 线里同时碰到止损和止盈时，用 tick 判断谁先到
 USE_TICK_FOR_SAME_BAR = True
+
+
+# 模块级动态属性代理：让 `C.TRAIN_END` / `C.TEST_START` 读取优先取 ContextVar 作用域，
+# 同时兼容测试里 `monkeypatch.setattr(C, "TRAIN_END", ...)` 的赋值与恢复。
+class _ConfigModule(types.ModuleType):
+    _PROXIED = ("TRAIN_END", "TEST_START")
+
+    def __getattribute__(self, name):
+        if name == "TRAIN_END":
+            return get_train_end()
+        if name == "TEST_START":
+            return get_test_start()
+        return super().__getattribute__(name)
+
+    def __setattr__(self, name, value):
+        if name == "TRAIN_END":
+            globals()["_TRAIN_END_BASE"] = value
+            return
+        if name == "TEST_START":
+            globals()["_TEST_START_BASE"] = value
+            return
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name):
+        if name in ("TRAIN_END", "TEST_START"):
+            # Remove any accidental stale __dict__ override, then reset base to the loaded default.
+            globals().pop(name, None)
+            if name == "TRAIN_END":
+                globals()["_TRAIN_END_BASE"] = globals()["_DEFAULT_TRAIN_END"]
+            else:
+                globals()["_TEST_START_BASE"] = globals()["_DEFAULT_TEST_START"]
+            return
+        super().__delattr__(name)
+
+    def __dir__(self):
+        return sorted(set(super().__dir__()) | set(self._PROXIED))
+
+
+sys.modules[__name__].__class__ = _ConfigModule
