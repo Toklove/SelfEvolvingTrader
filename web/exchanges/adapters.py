@@ -87,7 +87,8 @@ class BinanceAdapter:
 
     def cancel_all(self, symbol: str) -> dict[str, Any]:
         sym = normalize_perp_symbol(symbol, self.exchange_id)
-        return self.inner.request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
+        # 同时撤销普通挂单与 Futures Algo 条件挂单；algo 撤单不支持/为空时优雅忽略
+        return self.inner.cancel_all_orders(sym)
 
     def close_position(self, symbol: str) -> dict[str, Any]:
         pos = self.get_position(symbol)
@@ -341,7 +342,7 @@ class BybitLinearAdapter:
 
 
 class HyperliquidAdapter:
-    """Hyperliquid Perpetual DEX adapter (Testnet + Mainnet).
+    """Hyperliquid Perpetual DEX adapter (Mainnet only).
 
     Read endpoints (`/info`: clearinghouseState, openOrders) work out of the box
     using only the EVM wallet address. Write actions (`/exchange`) accept a
@@ -354,13 +355,18 @@ class HyperliquidAdapter:
     TESTNET_BASE = "https://api.hyperliquid-testnet.xyz"
     LIVE_BASE = "https://api.hyperliquid.xyz"
 
-    def __init__(self, *, mode: str = "testnet", wallet_address: str,
+    def __init__(self, *, mode: str = "live", wallet_address: str,
                  signer: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
-                 base_url: str | None = None, client: httpx.Client | None = None):
-        self.mode = mode
+                 base_url: str | None = None, client: httpx.Client | None = None,
+                 testnet: bool | None = None):
+        if testnet is True or str(mode).strip().lower() == "testnet":
+            raise ExchangeError(
+                "HyperliquidAdapter does not support testnet mode (no supported testnet endpoint)"
+            )
+        self.mode = str(mode).strip().lower() or "live"
         self.wallet_address = wallet_address.strip()
         self.signer = signer
-        self.base_url = (base_url or (self.LIVE_BASE if mode == "live" else self.TESTNET_BASE)).rstrip("/")
+        self.base_url = (base_url or self.LIVE_BASE).rstrip("/")
         self._client = client or httpx.Client(timeout=httpx.Timeout(10, connect=5))
 
     def _post(self, endpoint: str, payload: dict[str, Any]) -> Any:

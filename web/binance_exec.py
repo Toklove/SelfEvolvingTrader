@@ -343,23 +343,65 @@ class BinanceFuturesClient:
 
     def get_income(self, *, symbol: str | None = None, start_time: int | None = None,
                    end_time: int | None = None, income_type: str = "REALIZED_PNL",
-                   limit: int = 1000) -> list[dict]:
-        params: dict = {"incomeType": income_type, "limit": int(limit)}
-        if symbol:
-            params["symbol"] = symbol.upper()
-        if start_time is not None:
-            params["startTime"] = int(start_time)
-        if end_time is not None:
-            params["endTime"] = int(end_time)
-        raw = self.request("GET", "/fapi/v1/income", params)
-        if not isinstance(raw, list):
-            raise ExecutionError("币安收益流水接口返回格式异常")
-        return raw
+                   limit: int = 1000, max_pages: int = 50) -> list[dict]:
+        """分页拉取收益流水，按 last_time+1 推进并去重，避免单页 1000 条静默截断。"""
+        page_limit = max(1, min(1000, int(limit)))
+        max_pages = max(1, min(200, int(max_pages)))
+        cursor = int(start_time) if start_time is not None else None
+        end_ms = int(end_time) if end_time is not None else None
+        rows_all: list[dict] = []
+        seen: set[tuple] = set()
+        for page in range(max_pages):
+            params: dict = {"incomeType": income_type, "limit": page_limit}
+            if symbol:
+                params["symbol"] = symbol.upper()
+            if cursor is not None:
+                params["startTime"] = cursor
+            if end_ms is not None:
+                params["endTime"] = end_ms
+            raw = self.request("GET", "/fapi/v1/income", params)
+            if not isinstance(raw, list):
+                raise ExecutionError("币安收益流水接口返回格式异常")
+            if not raw:
+                break
+            last_time: int | None = None
+            for idx, row in enumerate(raw):
+                if not isinstance(row, dict):
+                    continue
+                key = (row.get("tranId"), row.get("time"), row.get("income"), row.get("symbol"))
+                if key == (None, None, None, None):
+                    key = ("__row__", page, idx, row.get("income"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows_all.append(row)
+                t = row.get("time")
+                if t is not None:
+                    try:
+                        t_int = int(t)
+                    except (TypeError, ValueError):
+                        t_int = None
+                    if t_int is not None and (last_time is None or t_int > last_time):
+                        last_time = t_int
+            if len(raw) < page_limit:
+                break
+            if last_time is None:
+                break
+            next_cursor = last_time + 1
+            if cursor is not None and next_cursor <= cursor:
+                break
+            if end_ms is not None and next_cursor > end_ms:
+                break
+            cursor = next_cursor
+        return rows_all
 
     def get_daily_realized_pnl(self, *, symbol: str | None = None,
-                               start_time_ms: int | None = None) -> float:
-        rows = self.get_income(symbol=symbol, start_time=start_time_ms,
-                               income_type="REALIZED_PNL", limit=1000)
+                               start_time_ms: int | None = None,
+                               page_limit: int = 1000, max_pages: int = 50) -> float:
+        rows = self.get_income(
+            symbol=symbol, start_time=start_time_ms, income_type="REALIZED_PNL",
+            limit=page_limit, max_pages=max_pages,
+        )
         total = 0.0
         for row in rows:
             if not isinstance(row, dict):
@@ -380,6 +422,8 @@ class ExecutionBridge:
         self._cfg_path = cfg_path or EXEC_CFG_FILE
         self._audit_path = audit_path or EXEC_AUDIT_FILE
         self._lock = threading.RLock()
+        # 订单变更临界区互斥锁：与短配置/状态锁 self._lock 分离，串行化全部交易所下单/撤单/对账/熔断操作
+        self._exec_lock = threading.RLock()
         self._clients: dict[str, BinanceFuturesClient] = {}
         self._recent_logs: deque[dict] = deque(maxlen=40)
         self._seq = 0
@@ -409,6 +453,7 @@ class ExecutionBridge:
             "breaker_force_close": True,   # testnet/live 触发日亏熔断后自动撤单并市价平仓
             "breaker_triggered": False,
             "breaker_force_closed": False,
+            "breaker_force_closed_symbols": {},  # 当日各品种强平记录（避免 A 品种强平导致 B 品种被跳过）
             "pnl_source": "engine",
             "safety_halted": False,
             "safety_halt_reason": "",
@@ -417,6 +462,7 @@ class ExecutionBridge:
             "reconcile_last_status": "",
             "reconcile_last_ts": 0,
             "reconcile_last_drifts": [],
+            "reconcile_last_symbol": "",
             "sl_retry_attempts": 3,
             "sl_retry_delay_sec": 0.5,
             "close_retry_attempts": 3,
@@ -441,6 +487,7 @@ class ExecutionBridge:
             cfg["daily_effective_pnl_usdt"] = 0.0
             cfg["breaker_triggered"] = False
             cfg["breaker_force_closed"] = False
+            cfg["breaker_force_closed_symbols"] = {}
         return cfg
 
     def _save_cfg(self) -> None:
@@ -490,6 +537,7 @@ class ExecutionBridge:
             self._cfg["daily_effective_pnl_usdt"] = 0.0
             self._cfg["breaker_triggered"] = False
             self._cfg["breaker_force_closed"] = False
+            self._cfg["breaker_force_closed_symbols"] = {}
 
     def _daily_loss_tripped(self) -> bool:
         self._reset_day_if_needed()
@@ -548,6 +596,10 @@ class ExecutionBridge:
                 "breaker_force_close": bool(c.get("breaker_force_close", True)),
                 "breaker_triggered": bool(c.get("breaker_triggered", False)),
                 "breaker_force_closed": bool(c.get("breaker_force_closed", False)),
+                "breaker_force_closed_symbols": dict(c.get("breaker_force_closed_symbols") or {}),
+                "daily_pnl_scope": "account",
+                "breaker_scope": "account",
+                "breaker_force_close_scope": "per_symbol",
                 "pnl_source": c.get("pnl_source") or ("engine" if c["mode"] == "paper" else "engine_fallback"),
                 "safety_halted": bool(c.get("safety_halted", False)),
                 "safety_halt_reason": c.get("safety_halt_reason") or "",
@@ -556,11 +608,16 @@ class ExecutionBridge:
                 "reconcile_last_status": c.get("reconcile_last_status") or "",
                 "reconcile_last_ts": int(c.get("reconcile_last_ts") or 0),
                 "reconcile_last_drifts": list(c.get("reconcile_last_drifts") or []),
+                "reconcile_last_symbol": c.get("reconcile_last_symbol") or "",
                 "live_confirm_required": True,
                 "live_armed": c["mode"] == "live",
             }
 
     def set_config(self, body: dict) -> dict:
+        with self._exec_lock:
+            return self._set_config_locked(body)
+
+    def _set_config_locked(self, body: dict) -> dict:
         if not isinstance(body, dict):
             return {"ok": False, "error": "交易执行配置格式错误"}
         with self._lock:
@@ -633,7 +690,7 @@ class ExecutionBridge:
                     if self._cfg.get("mode") != "live" and str(body.get("confirm_live") or "").strip() != LIVE_CONFIRM_PHRASE:
                         return {
                             "ok": False,
-                            "error": f"切换至真实资金实盘必须确认口令：{LIVE_CONFIRM_PHRASE}",
+                            "error": "切换至真实资金实盘必须提供正确的确认口令（缺失或无效）",
                         }
                 c["mode"] = target_mode
 
@@ -948,8 +1005,15 @@ class ExecutionBridge:
 
     def _handle_sl_failure(self, cli: BinanceFuturesClient, symbol: str, side: str,
                            error: str) -> dict:
-        """保护性止损最终失败：立刻紧急平仓并锁定安全熔断。"""
+        """保护性止损最终失败：先全撤普通/条件挂单，再紧急平仓并锁定安全熔断。"""
         sym = symbol.upper()
+        for phase in ("before_close", "after_close"):
+            try:
+                cli.cancel_all_orders(sym)
+            except Exception as exc:
+                _LOG.warning("保护性止损失败回滚撤单异常 (%s %s): %s", sym, phase, exc)
+                self._audit("sl_rollback_cancel_failed", sym, ok=False,
+                            detail=f"{phase}: {exc}")
         close_res = self._emergency_close_position(cli, sym, reason="sl_placement_failed", tag="EMG")
         if close_res.get("ok"):
             reason = "sl_placement_failed_emergency_closed"
@@ -963,7 +1027,7 @@ class ExecutionBridge:
                     detail=f"{reason} sl_error={error} close={close_res}")
         self._notify_safety(
             "safety_halt",
-            f"【安全熔断】{sym} 保护性止损挂单失败（{error}），已触发紧急平仓："
+            f"【安全熔断】{sym} 保护性止损挂单失败（{error}），已全撤挂单并触发紧急平仓："
             f"{reason}；所有新开仓已锁定，需人工确认后解除。",
         )
         return {"ok": False, "safety_halt_reason": reason, "emergency_close": close_res}
@@ -1085,12 +1149,35 @@ class ExecutionBridge:
         outcome: str = "",
         net_R: float | None = None,
     ) -> None:
-        """响应 LiveEngine 单步状态变迁，异步同步到币安 Testnet / Live。"""
+        """响应 LiveEngine 单步状态变迁，串行化同步到币安 Testnet / Live。"""
+        if source not in ("binance", "binance_spot"):
+            return
+        with self._exec_lock:
+            self._sync_transition_locked(
+                source=source, symbol=symbol,
+                previous_order=previous_order, current_order=current_order,
+                previous_position=previous_position, current_position=current_position,
+                previous_done=previous_done, current_done=current_done,
+                outcome=outcome, net_R=net_R,
+            )
+
+    def _sync_transition_locked(
+        self,
+        *,
+        source: str,
+        symbol: str,
+        previous_order,
+        current_order,
+        previous_position,
+        current_position,
+        previous_done: bool,
+        current_done: bool,
+        outcome: str = "",
+        net_R: float | None = None,
+    ) -> None:
         with self._lock:
             mode = self._cfg.get("mode", "paper")
         if mode == "paper":
-            return
-        if source not in ("binance", "binance_spot"):
             return
         sym = symbol.upper()
         try:
@@ -1209,6 +1296,16 @@ class ExecutionBridge:
                         "price": px_str, "quantity": q_str, "timeInForce": "GTC",
                         "newClientOrderId": cid,
                     }
+                # 下单前最后一刻复核模式与熔断锁，防止并发 Kill Switch/对账锁定后仍发出实盘开仓单
+                with self._lock:
+                    final_mode = self._cfg.get("mode", "paper")
+                if final_mode == "paper":
+                    self._audit("risk_block", sym, ok=False, detail="模式已切回 paper，取消开仓下单")
+                    return
+                blocked = self._entries_blocked_reason()
+                if blocked:
+                    self._audit("risk_block", sym, ok=False, detail=f"安全熔断/对账锁定中，拒绝新开仓：{blocked}")
+                    return
                 try:
                     res = cli.place_order(params)
                 except Exception as exc:
@@ -1239,7 +1336,7 @@ class ExecutionBridge:
         return ""
 
     def _refresh_daily_pnl(self, cli: BinanceFuturesClient, symbol: str | None = None) -> tuple[float, str, float]:
-        """获取当日已实现/未实现盈亏；交易所接口失败时回退到引擎估算并标注来源。"""
+        """获取账户级当日已实现/未实现盈亏；交易所接口失败时回退到引擎估算并标注来源。"""
         with self._lock:
             self._reset_day_if_needed()
             day = self._cfg.get("daily_loss_date") or _today_utc()
@@ -1252,12 +1349,21 @@ class ExecutionBridge:
         realized: float | None = None
         source = "engine_fallback"
         try:
-            realized = float(cli.get_daily_realized_pnl(symbol=symbol, start_time_ms=start_ms))
+            # 账户级已实现盈亏（不按 symbol 过滤），与账户级熔断状态保持一致
+            realized = float(cli.get_daily_realized_pnl(symbol=None, start_time_ms=start_ms))
             source = "exchange"
         except Exception as exc:
             _LOG.warning("获取交易所当日已实现盈亏失败，回退到引擎估算 (%s): %s", symbol or "-", exc)
         unrealized = 0.0
-        if symbol:
+        unrealized_ok = False
+        try:
+            acct = cli.get_account_summary()
+            if isinstance(acct, dict):
+                unrealized = float(acct.get("total_unrealized_pnl") or 0.0)
+                unrealized_ok = True
+        except Exception:
+            unrealized_ok = False
+        if not unrealized_ok and symbol:
             try:
                 pos = cli.get_position(symbol)
                 unrealized = float(pos.get("unrealized_pnl") or 0.0)
@@ -1284,33 +1390,40 @@ class ExecutionBridge:
             if tripped:
                 self._cfg["breaker_triggered"] = True
             force = bool(self._cfg.get("breaker_force_close", True))
-            already_closed = bool(self._cfg.get("breaker_force_closed", False))
+            closed_symbols = dict(self._cfg.get("breaker_force_closed_symbols") or {})
+            already_closed_symbol = bool(sym and sym in closed_symbols)
             self._save_cfg()
-        force_closed = already_closed
-        if tripped and force and not already_closed and sym:
+        force_closed = already_closed_symbol
+        if tripped and force and not already_closed_symbol and sym:
             closed = False
             try:
                 cli.cancel_all_orders(sym)
                 close_res = self._emergency_close_position(cli, sym, reason="daily_loss_breaker", tag="BRK")
                 closed = bool(close_res.get("ok"))
-                force_closed = closed
                 self._clear_tracked_position(sym)
             except Exception as exc:
                 _LOG.error("日亏熔断强平失败 (%s): %s", sym, exc)
                 self._audit("daily_loss_breaker", sym, ok=False, detail=f"force_close_error: {exc}")
-            with self._lock:
-                self._cfg["breaker_force_closed"] = force_closed
-                self._save_cfg()
+            if closed:
+                force_closed = True
+                with self._lock:
+                    closed_symbols = dict(self._cfg.get("breaker_force_closed_symbols") or {})
+                    closed_symbols[sym] = int(time.time())
+                    self._cfg["breaker_force_closed_symbols"] = closed_symbols
+                    self._cfg["breaker_force_closed"] = True
+                    self._save_cfg()
             self._audit(
                 "daily_loss_breaker", sym, ok=closed,
-                detail=f"realized={realized:.2f} unrealized={unrealized:.2f} "
-                       f"source={source} force_closed={force_closed}",
+                detail=f"scope=account realized={realized:.2f} unrealized={unrealized:.2f} "
+                       f"source={source} force_closed_this_symbol={closed}",
             )
             self._notify_safety(
                 "daily_loss_breaker",
-                f"【日亏熔断】{sym} 当日有效亏损 {effective:.2f}U 触及上限 {lim:.2f}U"
-                f"（来源 {source}），已禁止新开仓并执行强平：{force_closed}。",
+                f"【日亏熔断】{sym} 账户当日有效亏损 {effective:.2f}U 触及上限 {lim:.2f}U"
+                f"（来源 {source}），已禁止新开仓并执行强平：{closed}。",
             )
+        with self._lock:
+            closed_syms = sorted((self._cfg.get("breaker_force_closed_symbols") or {}).keys())
         return {
             "tripped": tripped,
             "realized": realized,
@@ -1318,6 +1431,7 @@ class ExecutionBridge:
             "effective": effective,
             "source": source,
             "force_closed": force_closed,
+            "force_closed_symbols": closed_syms,
         }
 
     def _normalize_local_position(self, local_position, symbol: str) -> dict | None:
@@ -1391,6 +1505,12 @@ class ExecutionBridge:
 
     def reconcile_with_exchange(self, local_position: dict | None = None,
                                 symbol: str | None = None) -> dict:
+        """对账本地状态与交易所真实持仓/挂单（与下单临界区串行）。"""
+        with self._exec_lock:
+            return self._reconcile_with_exchange_locked(local_position, symbol)
+
+    def _reconcile_with_exchange_locked(self, local_position: dict | None = None,
+                                        symbol: str | None = None) -> dict:
         """对账本地状态与交易所真实持仓/挂单，发现严重漂移即锁定新开仓。"""
         with self._lock:
             mode = self._cfg.get("mode", "paper")
@@ -1399,6 +1519,7 @@ class ExecutionBridge:
                 self._cfg["reconcile_last_status"] = "skipped"
                 self._cfg["reconcile_last_ts"] = int(time.time())
                 self._cfg["reconcile_last_drifts"] = []
+                self._cfg["reconcile_last_symbol"] = (symbol or "BTCUSDT").strip().upper()
                 self._save_cfg()
             return {"ok": True, "mode": "paper", "status": "skipped", "drifts": []}
         sym = (symbol or "BTCUSDT").strip().upper()
@@ -1413,6 +1534,7 @@ class ExecutionBridge:
             with self._lock:
                 self._cfg["reconcile_last_status"] = "error"
                 self._cfg["reconcile_last_ts"] = ts
+                self._cfg["reconcile_last_symbol"] = sym
                 self._save_cfg()
             return {
                 "ok": False, "mode": mode, "status": "error", "symbol": sym,
@@ -1507,6 +1629,7 @@ class ExecutionBridge:
             self._cfg["reconcile_last_status"] = status
             self._cfg["reconcile_last_ts"] = ts
             self._cfg["reconcile_last_drifts"] = [str(d.get("type")) for d in drifts]
+            self._cfg["reconcile_last_symbol"] = sym
             reconcile_halted = bool(self._cfg.get("reconcile_halted"))
             safety_halted = bool(self._cfg.get("safety_halted"))
             safety_halt_reason = self._cfg.get("safety_halt_reason") or ""
@@ -1539,29 +1662,81 @@ class ExecutionBridge:
             "ts": ts,
         }
 
-    def acknowledge_reconcile(self, symbol: str | None = None) -> dict:
-        """人工确认对账/安全锁定后解除新开仓限制。"""
+    def acknowledge_reconcile(self, symbol: str | None = None, *, force: bool = False) -> dict:
+        """人工确认解除对账/安全锁定；默认先复核对账，存在未解决漂移时拒绝。"""
+        with self._exec_lock:
+            return self._acknowledge_reconcile_locked(symbol, force=force)
+
+    def _acknowledge_reconcile_locked(self, symbol: str | None = None, *, force: bool = False) -> dict:
         sym = (symbol or "-").upper()
         ts = int(time.time())
+        if not force:
+            check_symbol = symbol
+            if not check_symbol:
+                with self._lock:
+                    check_symbol = self._cfg.get("reconcile_last_symbol") or None
+            check = self._reconcile_with_exchange_locked(None, check_symbol)
+            drifts = check.get("drifts") or []
+            drift_types = [str(d.get("type")) for d in drifts if isinstance(d, dict)]
+            unresolved = (
+                not check.get("ok")
+                or check.get("status") in ("halted", "error")
+                or bool(check.get("reconcile_halted"))
+            )
+            if unresolved:
+                with self._lock:
+                    safety_halted = bool(self._cfg.get("safety_halted"))
+                    safety_halt_reason = self._cfg.get("safety_halt_reason") or ""
+                    reconcile_halt_reason = self._cfg.get("reconcile_halt_reason") or ""
+                    reconcile_halted = bool(self._cfg.get("reconcile_halted"))
+                    self._save_cfg()
+                detail = (f"force=False refused: status={check.get('status')} "
+                          f"drifts={drift_types} reconcile_halted={reconcile_halted}")
+                self._audit("reconcile_ack_refused", sym, ok=False, detail=detail)
+                _LOG.warning("拒绝解除对账锁定 (%s): %s", sym, detail)
+                return {
+                    "ok": False,
+                    "force": False,
+                    "error": "存在未解决的交易所对账漂移，已拒绝解除锁定；请先处理漂移或显式 force=True 确认",
+                    "reconcile": check,
+                    "reconcile_halted": reconcile_halted,
+                    "reconcile_halt_reason": reconcile_halt_reason,
+                    "safety_halted": safety_halted,
+                    "safety_halt_reason": safety_halt_reason,
+                    "ts": ts,
+                }
         with self._lock:
+            prev_reconcile_reason = self._cfg.get("reconcile_halt_reason") or ""
+            prev_safety_reason = self._cfg.get("safety_halt_reason") or ""
             self._cfg["reconcile_halted"] = False
             self._cfg["reconcile_halt_reason"] = ""
-            self._cfg["reconcile_last_status"] = "acknowledged"
+            self._cfg["reconcile_last_status"] = "acknowledged_force" if force else "acknowledged"
             self._cfg["reconcile_last_ts"] = ts
             self._cfg["safety_halted"] = False
             self._cfg["safety_halt_reason"] = ""
             self._save_cfg()
             out = {
                 "ok": True,
+                "force": bool(force),
                 "reconcile_halted": False,
                 "safety_halted": False,
                 "ts": ts,
             }
-        self._audit("reconcile_ack", sym, ok=True, detail="人工确认解除对账/安全锁定")
+        self._audit(
+            "reconcile_ack", sym, ok=True,
+            detail=(f"operator acknowledge force={bool(force)} "
+                    f"prev_reconcile_reason={prev_reconcile_reason or '-'} "
+                    f"prev_safety_reason={prev_safety_reason or '-'}"),
+        )
+        _LOG.warning("人工确认解除对账/安全锁定 (symbol=%s force=%s)", sym, bool(force))
         return out
 
     def emergency_close(self, symbol: str) -> dict:
-        """一键紧急熔断：立刻切回 paper、全撤该品种挂单并市价平仓！"""
+        """一键紧急熔断：串行切回 paper、全撤挂单并市价平仓！"""
+        with self._exec_lock:
+            return self._emergency_close_locked(symbol)
+
+    def _emergency_close_locked(self, symbol: str) -> dict:
         sym = symbol.upper()
         with self._lock:
             prev_mode = self._cfg.get("mode", "paper")

@@ -356,6 +356,9 @@ class LiveEngine:
                 q.put_nowait(None)
             except Exception:
                 pass
+        exec_thread = getattr(self, "_exec_thread", None)
+        if exec_thread is not None and exec_thread is not threading.current_thread():
+            exec_thread.join(timeout=1.0)
         for thread in self._threads:
             if thread is not threading.current_thread():
                 thread.join(max(0, deadline - time.monotonic()))

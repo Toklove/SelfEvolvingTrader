@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -16,6 +17,7 @@ from web import server as SRV
 from web.exchanges import (
     BinanceAdapter,
     BybitLinearAdapter,
+    ExchangeError,
     HyperliquidAdapter,
     list_exchanges,
 )
@@ -27,15 +29,18 @@ from web.exchanges import (
 
 def _exchange_info():
     return {
-        "symbols": [{
-            "symbol": "ETHUSDT",
-            "status": "TRADING",
-            "filters": [
-                {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
-                {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
-                {"filterType": "MIN_NOTIONAL", "notional": "20"},
-            ],
-        }]
+        "symbols": [
+            {
+                "symbol": sym,
+                "status": "TRADING",
+                "filters": [
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                    {"filterType": "MIN_NOTIONAL", "notional": "20"},
+                ],
+            }
+            for sym in ("ETHUSDT", "BTCUSDT")
+        ]
     }
 
 
@@ -289,8 +294,14 @@ def test_reconcile_exchange_open_local_flat_halts_and_blocks_entries(tmp_path):
     assert len(mock.place_calls) == before
     assert any(r["action"] == "risk_block" for r in bridge.status("ETHUSDT")["logs"])
 
-    # Operator acknowledgement clears the lock.
-    ack = bridge.acknowledge_reconcile("ETHUSDT")
+    # Non-force acknowledgement must refuse while the unresolved drift remains.
+    refused = bridge.acknowledge_reconcile("ETHUSDT")
+    assert refused["ok"] is False and refused["reconcile_halted"] is True
+    assert bridge.get_config()["reconcile_halted"] is True
+    assert any(r["action"] == "reconcile_ack_refused" for r in bridge.status("ETHUSDT")["logs"])
+
+    # Explicit force=True acknowledgement clears the lock.
+    ack = bridge.acknowledge_reconcile("ETHUSDT", force=True)
     assert ack["ok"] is True and ack["reconcile_halted"] is False
     assert bridge.get_config()["reconcile_halted"] is False
 
@@ -306,7 +317,7 @@ def test_reconcile_local_open_exchange_flat_and_side_qty_mismatch(tmp_path):
 
     # Exchange short 0.5 vs local long 0.195 -> side + qty mismatch (and missing SL auto-replaced)
     mock.position_amt = -0.5
-    bridge.acknowledge_reconcile("ETHUSDT")
+    bridge.acknowledge_reconcile("ETHUSDT", force=True)
     res2 = bridge.reconcile_with_exchange(local, "ETHUSDT")
     types = {d["type"] for d in res2["drifts"]}
     assert {"side_mismatch", "qty_mismatch", "missing_stop_loss"}.issubset(types)
@@ -511,72 +522,80 @@ def _make_engine(tmp_path, monkeypatch):
 
 def test_live_engine_serializes_exchange_transitions_fifo(tmp_path, monkeypatch):
     engine = _make_engine(tmp_path, monkeypatch)
-    events: list[str] = []
-    counter = {"n": 0}
+    try:
+        events: list[str] = []
+        counter = {"n": 0}
 
-    class FakeExec:
-        def get_config(self):
-            return {"mode": "testnet"}
+        class FakeExec:
+            def get_config(self):
+                return {"mode": "testnet"}
 
-        def sync_transition(self, **kwargs):
-            counter["n"] += 1
-            idx = counter["n"]
-            events.append(f"start{idx}")
-            time.sleep(0.02)
-            events.append(f"end{idx}")
+            def sync_transition(self, **kwargs):
+                counter["n"] += 1
+                idx = counter["n"]
+                events.append(f"start{idx}")
+                time.sleep(0.02)
+                events.append(f"end{idx}")
 
-        def reconcile_with_exchange(self, local_position=None, symbol=None):
-            events.append("reconcile")
+            def reconcile_with_exchange(self, local_position=None, symbol=None):
+                events.append("reconcile")
 
-    monkeypatch.setattr(LIVE.EXEC_MOD, "EXEC", FakeExec())
-    engine.runner = SimpleNamespace(
-        state=SimpleNamespace(pending=None, position=None), done=False, ep=None,
-    )
-    engine._sync_exchange(previous_order=None, previous_position=None, previous_done=False)
-    engine._sync_exchange(previous_order=None, previous_position=None, previous_done=False)
+        monkeypatch.setattr(LIVE.EXEC_MOD, "EXEC", FakeExec())
+        engine.runner = SimpleNamespace(
+            state=SimpleNamespace(pending=None, position=None), done=False, ep=None,
+        )
+        engine._sync_exchange(previous_order=None, previous_position=None, previous_done=False)
+        engine._sync_exchange(previous_order=None, previous_position=None, previous_done=False)
 
-    deadline = time.monotonic() + 2.0
-    while len(events) < 4 and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert events == ["start1", "end1", "start2", "end2"]
-    assert engine._exec_thread is not None and engine._exec_thread.daemon
-    assert sum(1 for t in engine._threads if t is engine._exec_thread) == 0
+        deadline = time.monotonic() + 2.0
+        while len(events) < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert events == ["start1", "end1", "start2", "end2"]
+        assert engine._exec_thread is not None and engine._exec_thread.daemon
+        assert sum(1 for t in engine._threads if t is engine._exec_thread) == 0
+    finally:
+        engine.stop()
+        assert engine._exec_thread is None or not engine._exec_thread.is_alive()
 
 
 def test_live_engine_schedules_startup_and_periodic_reconcile(tmp_path, monkeypatch):
     engine = _make_engine(tmp_path, monkeypatch)
-    seen: list[dict] = []
+    try:
+        seen: list[dict] = []
 
-    class FakeExec:
-        mode = "testnet"
+        class FakeExec:
+            mode = "testnet"
 
-        def get_config(self):
-            return {"mode": self.mode}
+            def get_config(self):
+                return {"mode": self.mode}
 
-        def reconcile_with_exchange(self, local_position=None, symbol=None):
-            seen.append({"local": local_position, "symbol": symbol})
+            def reconcile_with_exchange(self, local_position=None, symbol=None):
+                seen.append({"local": local_position, "symbol": symbol})
 
-    fake = FakeExec()
-    monkeypatch.setattr(LIVE.EXEC_MOD, "EXEC", fake)
-    engine.runner = SimpleNamespace(
-        state=SimpleNamespace(pending=None, position=buy_position()), done=False, ep=None,
-    )
-    engine._schedule_reconcile(force=True)
-    deadline = time.monotonic() + 2.0
-    while len(seen) < 1 and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert seen[0]["symbol"] == "ETHUSDT"
-    assert seen[0]["local"]["side"] == "buy" and seen[0]["local"]["sl"] == 1498.0
+        fake = FakeExec()
+        monkeypatch.setattr(LIVE.EXEC_MOD, "EXEC", fake)
+        engine.runner = SimpleNamespace(
+            state=SimpleNamespace(pending=None, position=buy_position()), done=False, ep=None,
+        )
+        engine._schedule_reconcile(force=True)
+        deadline = time.monotonic() + 2.0
+        while len(seen) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert seen[0]["symbol"] == "ETHUSDT"
+        assert seen[0]["local"]["side"] == "buy" and seen[0]["local"]["sl"] == 1498.0
 
-    # Periodic check respects interval and paper mode skips entirely.
-    engine.reconcile_interval_sec = 9999
-    engine._schedule_reconcile()
-    time.sleep(0.05)
-    assert len(seen) == 1
-    fake.mode = "paper"
-    engine._schedule_reconcile(force=True)
-    time.sleep(0.05)
-    assert len(seen) == 1
+        # Periodic check respects interval and paper mode skips entirely.
+        engine.reconcile_interval_sec = 9999
+        engine._schedule_reconcile()
+        time.sleep(0.05)
+        assert len(seen) == 1
+        fake.mode = "paper"
+        engine._schedule_reconcile(force=True)
+        time.sleep(0.05)
+        assert len(seen) == 1
+    finally:
+        engine.stop()
+        assert engine._exec_thread is None or not engine._exec_thread.is_alive()
 
 
 # ---------------------------------------------------------------------------
@@ -812,7 +831,7 @@ def test_hyperliquid_order_id_extraction_and_registry_metadata():
 
     signer = lambda action, nonce: {"r": "0x1", "s": "0x2", "v": 27}
     filled = HyperliquidAdapter(
-        mode="testnet", wallet_address="0x1234", signer=signer,
+        mode="live", wallet_address="0x1234", signer=signer,
         client=httpx.Client(transport=httpx.MockTransport(
             make_handler([{"filled": {"oid": 888, "totalSz": "0.1"}}]))),
     )
@@ -821,7 +840,7 @@ def test_hyperliquid_order_id_extraction_and_registry_metadata():
     ).order_id == "888"
 
     resting = HyperliquidAdapter(
-        mode="testnet", wallet_address="0x1234", signer=signer,
+        mode="live", wallet_address="0x1234", signer=signer,
         client=httpx.Client(transport=httpx.MockTransport(
             make_handler([{"resting": {"oid": 777}}]))),
     )
@@ -830,7 +849,7 @@ def test_hyperliquid_order_id_extraction_and_registry_metadata():
     ).order_id == "777"
 
     direct = HyperliquidAdapter(
-        mode="testnet", wallet_address="0x1234", signer=signer,
+        mode="live", wallet_address="0x1234", signer=signer,
         client=httpx.Client(transport=httpx.MockTransport(make_handler([{"oid": 999}]))),
     )
     assert direct.place_order(
@@ -850,3 +869,343 @@ def test_dockerfile_documents_api_token_guidance():
     text = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
     assert 'TRADER_API_TOKEN=""' in text
     assert "0.0.0.0" in text
+
+
+# ---------------------------------------------------------------------------
+# 7. Review follow-up regressions (P1 execution mutex, pagination, hardening)
+# ---------------------------------------------------------------------------
+
+def test_emergency_close_and_sync_transition_serialized_no_post_kill_entry(tmp_path):
+    bridge = make_bridge(tmp_path)
+    mock = attach_mock(bridge, MockBinanceClient())
+    entered_cancel = threading.Event()
+    release_cancel = threading.Event()
+    orig_cancel_all = mock.cancel_all_orders
+
+    def slow_cancel_all(symbol):
+        entered_cancel.set()
+        assert release_cancel.wait(2.0)
+        return orig_cancel_all(symbol)
+
+    mock.cancel_all_orders = slow_cancel_all
+    kill_result: dict = {}
+    sync_errors: list[BaseException] = []
+
+    def run_kill():
+        kill_result["res"] = bridge.emergency_close("ETHUSDT")
+
+    def run_sync():
+        try:
+            bridge.sync_transition(**sync_kwargs(current_order=entry_order()))
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+            sync_errors.append(exc)
+
+    kill_thread = threading.Thread(target=run_kill)
+    kill_thread.start()
+    assert entered_cancel.wait(2.0)
+    sync_thread = threading.Thread(target=run_sync)
+    sync_thread.start()
+    # While emergency_close holds the execution mutex, sync_transition must wait.
+    time.sleep(0.08)
+    assert sync_thread.is_alive()
+    assert not any(
+        (c.get("newClientOrderId") or c.get("clientAlgoId") or "").startswith("SET_ENT_")
+        for c in mock.place_calls
+    )
+    release_cancel.set()
+    kill_thread.join(2.0)
+    sync_thread.join(2.0)
+    assert not kill_thread.is_alive() and not sync_thread.is_alive()
+    assert not sync_errors
+    assert kill_result["res"]["ok"] is True
+    assert bridge.get_config()["mode"] == "paper"
+    assert not any(
+        (c.get("newClientOrderId") or c.get("clientAlgoId") or "").startswith("SET_ENT_")
+        for c in mock.place_calls
+    )
+    logs = bridge.status("ETHUSDT")["logs"]
+    assert any(r["action"] == "kill_switch" for r in logs)
+    assert not any(r["action"] == "place_entry" for r in logs)
+
+
+def test_sync_transition_holds_mutex_until_completion_then_kill_cleans_up(tmp_path):
+    bridge = make_bridge(tmp_path)
+    mock = attach_mock(bridge, MockBinanceClient())
+    entered_position = threading.Event()
+    release_position = threading.Event()
+    orig_get_position = mock.get_position
+    paused = {"done": False}
+
+    def slow_get_position(symbol):
+        if not paused["done"]:
+            paused["done"] = True
+            entered_position.set()
+            assert release_position.wait(2.0)
+        return orig_get_position(symbol)
+
+    mock.get_position = slow_get_position
+    kill_result: dict = {}
+
+    sync_thread = threading.Thread(
+        target=lambda: bridge.sync_transition(**sync_kwargs(current_order=entry_order()))
+    )
+    sync_thread.start()
+    assert entered_position.wait(2.0)
+    kill_thread = threading.Thread(target=lambda: kill_result.setdefault("res", bridge.emergency_close("ETHUSDT")))
+    kill_thread.start()
+    # emergency_close must block on the execution mutex while sync_transition is mid-flight.
+    time.sleep(0.08)
+    assert kill_thread.is_alive()
+    release_position.set()
+    sync_thread.join(2.0)
+    kill_thread.join(2.0)
+    assert not sync_thread.is_alive() and not kill_thread.is_alive()
+    assert kill_result["res"]["ok"] is True
+    assert bridge.get_config()["mode"] == "paper"
+    assert mock.open_orders == [] and mock.open_algo_orders == []
+    logs = bridge.status("ETHUSDT")["logs"]
+    actions = [r["action"] for r in logs]
+    assert "place_entry" in actions and "kill_switch" in actions
+    assert actions.index("place_entry") < actions.index("kill_switch")
+
+
+def test_income_pagination_sums_all_realized_pnl_pages(tmp_path):
+    class PagedIncomeClient(MockBinanceClient):
+        def __init__(self, rows):
+            super().__init__()
+            self.income_data = rows
+            self.income_calls: list[dict] = []
+
+        def request(self, method, path, params=None, *, signed=True):
+            p = dict(params or {})
+            if method.upper() == "GET" and path == "/fapi/v1/income":
+                self.income_calls.append(p)
+                start = int(p.get("startTime") or 0)
+                limit = int(p.get("limit") or 1000)
+                return [r for r in self.income_data if int(r["time"]) >= start][:limit]
+            return super().request(method, path, params, signed=signed)
+
+    base = (int(time.time() * 1000) // 86_400_000) * 86_400_000
+    rows = [
+        {"tranId": f"t{i}", "time": base + i + 1, "incomeType": "REALIZED_PNL",
+         "income": "-0.01", "asset": "USDT", "symbol": "ETHUSDT"}
+        for i in range(2500)
+    ]
+    client = PagedIncomeClient(rows)
+    total = client.get_daily_realized_pnl(start_time_ms=0)
+    assert total == pytest.approx(-25.0)
+    assert [c["startTime"] for c in client.income_calls] == [0, base + 1001, base + 2001]
+    assert len(client.income_calls) == 3
+
+    bridge = make_bridge(tmp_path, max_daily_loss_usdt=15.0, breaker_force_close=False)
+    bridge._clients["testnet"] = client
+    res = bridge._check_daily_loss_breaker(client, "ETHUSDT")
+    assert res["tripped"] is True
+    assert res["realized"] == pytest.approx(-25.0)
+
+
+def test_income_pagination_dedups_same_rows_and_custom_page_limit():
+    class OverlapClient(MockBinanceClient):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def request(self, method, path, params=None, *, signed=True):
+            p = dict(params or {})
+            if method.upper() == "GET" and path == "/fapi/v1/income":
+                self.calls += 1
+                limit = int(p.get("limit") or 1000)
+                if self.calls == 1:
+                    assert limit == 2
+                    return [
+                        {"tranId": "a", "time": 100, "incomeType": "REALIZED_PNL", "income": "-1"},
+                        {"tranId": "b", "time": 100, "incomeType": "REALIZED_PNL", "income": "-2"},
+                    ]
+                if self.calls == 2:
+                    assert int(p.get("startTime")) == 101
+                    return [
+                        {"tranId": "b", "time": 100, "incomeType": "REALIZED_PNL", "income": "-2"},
+                        {"tranId": "c", "time": 200, "incomeType": "REALIZED_PNL", "income": "-3"},
+                    ]
+                assert int(p.get("startTime")) == 201
+                return []
+            return super().request(method, path, params, signed=signed)
+
+    client = OverlapClient()
+    assert client.get_daily_realized_pnl(start_time_ms=0, page_limit=2) == pytest.approx(-6.0)
+    assert client.calls == 3
+
+
+def test_live_confirmation_error_never_leaks_phrase(tmp_path):
+    bridge = BX.ExecutionBridge(cfg_path=tmp_path / "exec.json", audit_path=tmp_path / "audit.jsonl")
+    assert bridge.set_config({
+        "live_api_key": "lv_key_12345678",
+        "live_api_secret": "lv_secret_12345678",
+    })["ok"] is True
+    res = bridge.set_config({"mode": "live", "confirm_live": "WRONG"})
+    assert res["ok"] is False
+    assert BX.LIVE_CONFIRM_PHRASE not in res["error"]
+    assert "确认口令" in res["error"]
+
+
+def test_live_confirmation_error_endpoint_never_leaks_phrase(tmp_path, monkeypatch):
+    bridge = _api_bridge(tmp_path, monkeypatch, live_api_key="lv_key_12345678",
+                         live_api_secret="lv_secret_12345678")
+    monkeypatch.delenv("TRADER_API_TOKEN", raising=False)
+    monkeypatch.setattr(SRV, "BIND_HOST", "127.0.0.1")
+    from fastapi.testclient import TestClient
+    client = TestClient(SRV.app)
+    res = client.post("/api/exec/config", json={"mode": "live", "confirm_live": "WRONG"})
+    assert res.status_code == 200 and res.json()["ok"] is False
+    assert BX.LIVE_CONFIRM_PHRASE not in res.text
+    assert bridge.get_config()["mode"] == "paper"
+
+
+def test_sl_failure_rollback_cancels_regular_and_algo_dangling_orders(tmp_path):
+    bridge = make_bridge(tmp_path, sl_retry_attempts=1)
+    mock = attach_mock(bridge, MockBinanceClient())
+    mock.position_amt = 0.195
+    mock.fail_all_sl = True
+    mock.open_orders.append({
+        "orderId": 501, "clientOrderId": "USER_LIMIT_1", "type": "LIMIT",
+        "side": "BUY", "symbol": "ETHUSDT", "status": "NEW",
+    })
+    mock.open_algo_orders.append({
+        "algoId": 601, "clientAlgoId": "USER_TP_1", "orderType": "TAKE_PROFIT_MARKET",
+        "side": "SELL", "symbol": "ETHUSDT", "algoStatus": "WORKING",
+    })
+
+    bridge.sync_transition(**sync_kwargs(current_position=buy_position()))
+    assert bridge.get_config()["safety_halted"] is True
+    assert mock.position_amt == 0.0
+    assert mock.open_orders == []
+    assert mock.open_algo_orders == []
+    call_paths = [(m, p) for m, p, _ in mock.calls]
+    assert ("DELETE", "/fapi/v1/allOpenOrders") in call_paths
+    assert ("DELETE", "/fapi/v1/algoOpenOrders") in call_paths
+
+
+def test_reconcile_ack_endpoint_refuses_unresolved_drift_unless_forced(tmp_path, monkeypatch):
+    bridge = make_bridge(tmp_path)
+    mock = attach_mock(bridge, MockBinanceClient())
+    mock.position_amt = 0.195
+    monkeypatch.setattr(BX, "EXEC", bridge)
+    monkeypatch.delenv("TRADER_API_TOKEN", raising=False)
+    monkeypatch.setattr(SRV, "BIND_HOST", "127.0.0.1")
+    from fastapi.testclient import TestClient
+    client = TestClient(SRV.app)
+
+    rec = client.post("/api/exec/reconcile", json={"symbol": "ETHUSDT"}).json()
+    assert rec["reconcile_halted"] is True
+    refused = client.post("/api/exec/reconcile",
+                          json={"symbol": "ETHUSDT", "acknowledge": True}).json()
+    assert refused["ok"] is False and refused["reconcile_halted"] is True
+    assert bridge.get_config()["reconcile_halted"] is True
+    forced = client.post("/api/exec/reconcile",
+                         json={"symbol": "ETHUSDT", "acknowledge": True, "force": True}).json()
+    assert forced["ok"] is True and forced["force"] is True
+    assert bridge.get_config()["reconcile_halted"] is False
+
+
+def test_origin_guard_rejects_spoofed_host_suffix_and_port_scheme_mismatch(tmp_path, monkeypatch):
+    _api_bridge(tmp_path, monkeypatch)
+    monkeypatch.delenv("TRADER_API_TOKEN", raising=False)
+    monkeypatch.setattr(SRV, "BIND_HOST", "127.0.0.1")
+    from fastapi.testclient import TestClient
+    client = TestClient(SRV.app)
+
+    # Even if the spoofable Host header matches, localhost.evil.com is not allowed.
+    spoof = client.post(
+        "/api/exec/config", json={"risk_usdt": 11},
+        headers={"Host": "localhost.evil.com", "Origin": "http://localhost.evil.com"},
+    )
+    assert spoof.status_code == 403
+
+    ok = client.post(
+        "/api/exec/config", json={"risk_usdt": 11},
+        headers={"Host": "127.0.0.1:8777", "Origin": "http://127.0.0.1:8777"},
+    )
+    assert ok.status_code == 200
+
+    wrong_port = client.post(
+        "/api/exec/config", json={"risk_usdt": 11},
+        headers={"Host": "127.0.0.1:8777", "Origin": "http://127.0.0.1:9999"},
+    )
+    assert wrong_port.status_code == 403
+
+    wrong_scheme = client.post(
+        "/api/exec/config", json={"risk_usdt": 11},
+        headers={"Host": "127.0.0.1:8777", "Origin": "https://127.0.0.1:8777"},
+    )
+    assert wrong_scheme.status_code == 403
+
+
+def test_experience_import_enforces_actual_body_size(tmp_path, monkeypatch):
+    captured: dict = {}
+    monkeypatch.setattr(SRV.CARDS, "import_cards",
+                        lambda payload: captured.setdefault("payload", payload) and {"added": 0, "skipped": 0, "total_input": 0})
+    monkeypatch.delenv("TRADER_API_TOKEN", raising=False)
+    monkeypatch.setattr(SRV, "BIND_HOST", "127.0.0.1")
+    from fastapi.testclient import TestClient
+    client = TestClient(SRV.app)
+
+    big_body = json.dumps({"cards": [{"card_id": "c1", "text": "x" * (SRV.MAX_IMPORT_BODY_BYTES + 100)}]}).encode()
+    res = client.post(
+        "/api/experience-cards/import", content=big_body,
+        headers={"Content-Type": "application/json", "Content-Length": "10"},
+    )
+    assert res.status_code == 413
+    assert "payload" not in captured
+
+
+def test_binance_adapter_cancel_all_cancels_regular_and_algo_orders():
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(f"{req.method} {req.url.path}")
+        if req.url.path == "/fapi/v1/allOpenOrders":
+            return httpx.Response(200, json={"code": 200, "msg": "success"})
+        if req.url.path == "/fapi/v1/algoOpenOrders":
+            return httpx.Response(400, json={"code": -1, "msg": "no algo orders"})
+        return httpx.Response(200, json={})
+
+    adapter = BinanceAdapter(
+        mode="testnet", api_key="k", api_secret="s",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    res = adapter.cancel_all("BTCUSDT")
+    assert "DELETE /fapi/v1/allOpenOrders" in seen
+    assert "DELETE /fapi/v1/algoOpenOrders" in seen
+    assert res["standard"]["code"] == 200
+    assert res["algo"] is None
+
+
+def test_hyperliquid_rejects_testnet_mode():
+    with pytest.raises(ExchangeError, match="testnet"):
+        HyperliquidAdapter(mode="testnet", wallet_address="0x1234")
+    with pytest.raises(ExchangeError, match="testnet"):
+        HyperliquidAdapter(mode="live", wallet_address="0x1234", testnet=True)
+
+
+def test_daily_loss_breaker_force_closes_each_symbol_independently(tmp_path):
+    bridge = make_bridge(tmp_path, max_daily_loss_usdt=15.0, breaker_force_close=True)
+    mock = attach_mock(bridge, MockBinanceClient())
+    mock.income_rows = [{"tranId": "t1", "time": 1, "incomeType": "REALIZED_PNL", "income": "-20.0"}]
+    mock.position_amt = 0.195
+
+    res_a = bridge._check_daily_loss_breaker(mock, "ETHUSDT")
+    assert res_a["tripped"] is True and res_a["force_closed"] is True
+    assert mock.position_amt == 0.0
+
+    # Symbol B must not be skipped just because symbol A was already force-closed.
+    mock.position_amt = 0.5
+    res_b = bridge._check_daily_loss_breaker(mock, "BTCUSDT")
+    assert res_b["tripped"] is True and res_b["force_closed"] is True
+    assert mock.position_amt == 0.0
+    cfg = bridge.get_config()
+    assert set(cfg["breaker_force_closed_symbols"]) == {"ETHUSDT", "BTCUSDT"}
+    assert cfg["breaker_force_closed"] is True
+    assert cfg["daily_pnl_scope"] == "account"
+    assert cfg["breaker_force_close_scope"] == "per_symbol"
+    close_calls = [c for c in mock.place_calls if c.get("type") == "MARKET"]
+    assert len(close_calls) == 2

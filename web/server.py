@@ -7,6 +7,8 @@ from __future__ import annotations
 import argparse
 from contextlib import asynccontextmanager
 import hmac
+import ipaddress
+import json
 import logging
 import os
 import re
@@ -87,17 +89,96 @@ def _token_valid(req: Request, expected: str | None = None) -> bool:
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)"
+    r"(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def _is_safe_hostname(host: str) -> bool:
+    h = (host or "").strip().lower().strip("[]")
+    if not h:
+        return False
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        pass
+    return bool(_HOSTNAME_RE.fullmatch(h))
+
+
+def _split_host_port(host_header: str) -> tuple[str, int | None]:
+    h = (host_header or "").strip().lower()
+    if not h:
+        return "", None
+    if h.startswith("["):
+        end = h.find("]")
+        if end < 0:
+            return "", None
+        hostname = h[1:end]
+        rest = h[end + 1:]
+        if not rest:
+            return hostname, None
+        if rest.startswith(":"):
+            try:
+                return hostname, int(rest[1:])
+            except ValueError:
+                return "", None
+        return "", None
+    if ":" in h:
+        hostname, port_s = h.rsplit(":", 1)
+        try:
+            return hostname, int(port_s)
+        except ValueError:
+            return "", None
+    return h, None
+
+
 def _origin_matches_request(origin: str, req: Request) -> bool:
+    """严格校验 Origin/Referer：要求 scheme + 精确 hostname + 端口匹配允许来源。
+
+    不单独信任可伪造的 Host 头；Loopback/指定绑定地址只允许对应本机 hostname，
+    防止 http://localhost.evil.com 之类后缀绕过。
+    """
     try:
         parsed = urlparse(origin)
     except Exception:
         return False
-    if not parsed.scheme or not parsed.netloc:
+    if parsed.scheme.lower() not in ("http", "https"):
         return False
-    req_host = (req.headers.get("host") or "").strip().lower()
-    if not req_host:
+    if parsed.username or parsed.password or "@" in parsed.netloc:
         return False
-    return parsed.netloc.lower() == req_host
+    origin_host = (parsed.hostname or "").strip().lower()
+    if not origin_host or not _is_safe_hostname(origin_host):
+        return False
+    req_scheme = (req.url.scheme or "http").lower()
+    if parsed.scheme.lower() != req_scheme:
+        return False
+    default_port = 443 if req_scheme == "https" else 80
+    try:
+        origin_port = parsed.port if parsed.port is not None else default_port
+    except ValueError:
+        return False
+    req_hostname, req_port = _split_host_port(req.headers.get("host") or "")
+    if req_port is None:
+        req_port = default_port
+    if origin_port != req_port:
+        return False
+
+    bind_host = _effective_bind_host()
+    allowed_hosts: set[str] = set()
+    if _is_loopback_host(bind_host):
+        allowed_hosts.update({"127.0.0.1", "localhost", "::1"})
+        if bind_host:
+            allowed_hosts.add(bind_host)
+        if req_hostname == "testserver":
+            allowed_hosts.add("testserver")
+    elif bind_host not in ("", "0.0.0.0", "::", "[::]"):
+        allowed_hosts.add(bind_host)
+    if not allowed_hosts and req_hostname and _is_safe_hostname(req_hostname):
+        # Wildcard bind (0.0.0.0/::): only exact request Host hostname is acceptable.
+        allowed_hosts.add(req_hostname)
+    return origin_host in allowed_hosts
 
 
 def _warn_if_insecure_bind() -> None:
@@ -414,7 +495,20 @@ async def api_import_cards(req: Request):
             content_length = 0
         if content_length > MAX_IMPORT_BODY_BYTES:
             return JSONResponse({"ok": False, "error": "导入文件过大"}, status_code=413)
-        payload = await req.json()
+        # 对实际读取到的请求体字节数强制限流，不信任可伪造的 Content-Length 头
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in req.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_IMPORT_BODY_BYTES:
+                return JSONResponse({"ok": False, "error": "导入文件过大"}, status_code=413)
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+        if not raw_body:
+            return JSONResponse({"ok": False, "error": "导入数据不能为空"}, status_code=400)
+        payload = json.loads(raw_body.decode("utf-8"))
         payload = _validate_cards_import_payload(payload)
         res = await run_in_threadpool(CARDS.import_cards, payload)
         return JSONResponse({"ok": True, **res})
@@ -596,7 +690,10 @@ async def api_exec_reconcile(req: Request):
         body = {}
     sym = str(body.get("symbol") or "").strip().upper() or None
     if body.get("acknowledge") is True or str(body.get("action") or "").strip().lower() == "acknowledge":
-        res = await run_in_threadpool(EXEC_MOD.EXEC.acknowledge_reconcile, sym)
+        force = body.get("force") is True or str(body.get("force") or "").strip().lower() in ("1", "true", "yes")
+        res = await run_in_threadpool(
+            lambda: EXEC_MOD.EXEC.acknowledge_reconcile(sym, force=force)
+        )
         return JSONResponse(res)
     local_position = body.get("local_position") if isinstance(body.get("local_position"), dict) else None
     if not sym:
