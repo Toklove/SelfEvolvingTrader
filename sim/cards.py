@@ -27,7 +27,16 @@ _cards_lock = threading.RLock()
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _XML_LIKE_TAG_RE = re.compile(r"<[a-zA-Z/|][^>\n]{0,120}>")
 _SPECIAL_DELIM_RE = re.compile(
-    r"<<\s*/?\s*SYS\s*>>|\[/?(?:INST|SYSTEM|DEVELOPER|USER|ASSISTANT)\]|<\|[^|\n]{1,40}\|>",
+    r"<<\s*/?\s*SYS\s*>>?|\[/?(?:INST|SYSTEM|DEVELOPER|USER|ASSISTANT)(?:\]|(?=\s|$))|<\|[^|\n]{1,40}\|?>?",
+    re.IGNORECASE,
+)
+_PARTIAL_BOUNDARY_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:historical_experience_cards_data|experience_cards|system|assistant|user|developer"
+    r"|prompt|instructions?|im_start|im_end)(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_BARE_BOUNDARY_SENTINEL_RE = re.compile(
+    r"(?:<\s*)?/?\s*(?:historical_experience_cards_data|experience_cards)(?![A-Za-z0-9_])\s*>?",
     re.IGNORECASE,
 )
 _INJECTION_PATTERNS = [
@@ -85,6 +94,9 @@ def sanitize_card_text(text: str, max_len: int = 300) -> str:
     s = _SPECIAL_DELIM_RE.sub(" ", s)
     # XML/HTML 风格标签（含 </experience_cards>、<system> 等）一律剥离
     s = _XML_LIKE_TAG_RE.sub(" ", s)
+    # 截断/未闭合的边界标签片段（如 '<system'、'</historical_experience_cards_data'）也要中和
+    s = _PARTIAL_BOUNDARY_TAG_RE.sub(" ", s)
+    s = _BARE_BOUNDARY_SENTINEL_RE.sub(" ", s)
     for pat in _INJECTION_PATTERNS:
         s = pat.sub(" [redacted] ", s)
     # 规范化空白并折叠过多空行
@@ -501,30 +513,84 @@ def _card_setup_signature(card: dict) -> tuple:
     )
 
 
+def _norm_outcome(card: dict) -> str:
+    res = card.get("result") or {}
+    outcome = res.get("outcome") if isinstance(res, dict) else None
+    if outcome is None:
+        return ""
+    return " ".join(str(outcome).lower().split())[:120]
+
+
+def _card_content_fields(card: dict) -> dict[str, str]:
+    ctx = card.get("market_context") or {}
+    try:
+        ctx_txt = json.dumps(ctx, sort_keys=True, ensure_ascii=False, default=str)[:500]
+    except Exception:
+        ctx_txt = str(ctx)[:500]
+    return {
+        "bars": str(card.get("bars") or "")[:400],
+        "context": ctx_txt if ctx else "",
+        "zone": str(card.get("zone_text") or "").strip().lower()[:200],
+        "flow": str(card.get("flow_effect") or "").strip().lower()[:200],
+        "after": str(card.get("after") or "").strip().lower()[:200],
+    }
+
+
+def _content_fields_match(a: dict, b: dict) -> bool | None:
+    """Return True/False if content corroborates or contradicts, None if too little content."""
+    fa, fb = _card_content_fields(a), _card_content_fields(b)
+    compared = 0
+    for key in fa:
+        va, vb = fa[key], fb[key]
+        if not va and not vb:
+            continue
+        if bool(va) != bool(vb):
+            return False
+        compared += 1
+        if va != vb and difflib.SequenceMatcher(None, va, vb).ratio() < 0.95:
+            return False
+    return True if compared else None
+
+
 def _is_near_duplicate(a: dict, b: dict) -> bool:
-    """同一品种/周期/形态、时间窗口内且内容高度相似的经验卡视为近重复。"""
+    """同一品种/周期/形态、时间窗口内且内容指纹高度相似的经验卡视为近重复。
+
+    对缺失/空时间戳、缺少现代元数据字段或理由/结果不同的旧卡保持保守：
+    只有内容真实互为近重复时才抑制，绝不误合并不同旧卡。
+    """
     window_h = float(getattr(C, "CARD_DEDUP_MIN_HOURS", 0.0) or 0.0)
     if window_h <= 0:
         return False
-    if _card_symbol(a) != _card_symbol(b):
+    ta, tb = _card_end_time(a), _card_end_time(b)
+    if ta is None or tb is None or ta <= 0 or tb <= 0:
+        return False
+    if abs(ta - tb) > window_h * 3600:
+        return False
+    sym_a, sym_b = _card_symbol(a), _card_symbol(b)
+    if sym_a != sym_b:
         return False
     cyc_a = C.normalize_cycle(a.get("cycle")) or str(a.get("cycle") or "")
     cyc_b = C.normalize_cycle(b.get("cycle")) or str(b.get("cycle") or "")
-    if cyc_a != cyc_b:
-        return False
-    ta, tb = _card_end_time(a), _card_end_time(b)
-    if ta is not None and tb is not None and abs(ta - tb) > window_h * 3600:
+    if (cyc_a or cyc_b) and cyc_a != cyc_b:
         return False
     if _card_setup_signature(a) != _card_setup_signature(b):
         return False
+    # 结果/结局不同的卡绝不视为重复
+    if _norm_outcome(a) != _norm_outcome(b):
+        return False
     ra, rb = _norm_reason(a), _norm_reason(b)
-    if ra and rb and ra != rb:
-        return difflib.SequenceMatcher(None, ra, rb).ratio() >= 0.85
+    content_match = _content_fields_match(a, b)
+    if ra and rb:
+        if ra != rb and difflib.SequenceMatcher(None, ra, rb).ratio() < 0.95:
+            return False
+        if content_match is False:
+            return False
+        return True
     if bool(ra) != bool(rb):
-        # 一侧无理由时，若行情/决策结构文本也明显不同则不算重复
-        ba = str(a.get("bars") or "")[:400]
-        bb = str(b.get("bars") or "")[:400]
-        return (not ba) or (not bb) or difflib.SequenceMatcher(None, ba, bb).ratio() >= 0.9
+        return content_match is True
+    # Both reasons empty: require real corroborating content fingerprint
+    if not ra:
+        return content_match is True
     return True
 
 

@@ -208,8 +208,10 @@ def _load_dates(path):
 _LOADED_TRAIN_END, SAMPLE_START, SAMPLE_END = _load_dates(Path(__file__).with_name('local_dates.json'))
 # 训练/测试分界点使用 ContextVar 作用域隔离，避免并发回测线程互相覆盖全局变量。
 # 保留模块级 TRAIN_END / TEST_START 的读取与 monkeypatch 赋值兼容（见文件末尾的模块代理）。
-_TRAIN_END_BASE = _LOADED_TRAIN_END
-_TEST_START_BASE = _LOADED_TRAIN_END
+_DEFAULT_TRAIN_END = _LOADED_TRAIN_END
+_DEFAULT_TEST_START = _LOADED_TRAIN_END
+_TRAIN_END_BASE = _DEFAULT_TRAIN_END
+_TEST_START_BASE = _DEFAULT_TEST_START
 _TRAIN_SPLIT_CTX: contextvars.ContextVar[tuple[int, int] | None] = contextvars.ContextVar(
     "trader_train_split_ctx", default=None
 )
@@ -328,11 +330,13 @@ class _ConfigModule(types.ModuleType):
         super().__setattr__(name, value)
 
     def __delattr__(self, name):
-        if name == "TRAIN_END":
-            globals()["_TRAIN_END_BASE"] = globals()["_LOADED_TRAIN_END"]
-            return
-        if name == "TEST_START":
-            globals()["_TEST_START_BASE"] = globals()["_LOADED_TRAIN_END"]
+        if name in ("TRAIN_END", "TEST_START"):
+            # Remove any accidental stale __dict__ override, then reset base to the loaded default.
+            globals().pop(name, None)
+            if name == "TRAIN_END":
+                globals()["_TRAIN_END_BASE"] = globals()["_DEFAULT_TRAIN_END"]
+            else:
+                globals()["_TEST_START_BASE"] = globals()["_DEFAULT_TEST_START"]
             return
         super().__delattr__(name)
 

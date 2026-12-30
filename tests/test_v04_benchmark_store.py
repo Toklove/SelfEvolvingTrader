@@ -140,6 +140,82 @@ def test_benchmark_compare_reports_ci_pvalue_significance_and_ambiguity(tmp_path
         assert needle in md, f"missing markdown element {needle!r}"
 
 
+def test_paired_deltas_multi_seed_alignment_with_nan_and_none_net_R():
+    def _ep(eid, seed, net_r):
+        ep = _mk_ep(eid, 0.0, meta_extra={"seed": seed})
+        ep["net_R"] = net_r
+        return ep
+
+    base = [
+        _ep("ep_0001", 42, 1.0), _ep("ep_0002", 42, None), _ep("ep_0003", 42, 3.0),
+        _ep("ep_0001", 43, 4.0), _ep("ep_0002", 43, float("nan")), _ep("ep_0003", 43, 6.0),
+    ]
+    cand = [
+        _ep("ep_0001", 42, 2.0), _ep("ep_0002", 42, 99.0), _ep("ep_0003", 42, 4.0),
+        _ep("ep_0001", 43, 5.0), _ep("ep_0002", 43, 100.0), _ep("ep_0003", 43, 8.0),
+    ]
+    deltas = BM._paired_deltas(base, cand)
+    assert deltas == pytest.approx([1.0, 1.0, 1.0, 2.0])
+    stats = BM.paired_comparison_stats(base, cand)
+    assert stats["n"] == 4 and stats["n_pairs"] == 4
+    assert stats["delta_mean_R"] == pytest.approx(1.25)
+
+    # Missing value on candidate side must not shift later pairs either
+    cand_missing = list(cand)
+    cand_missing[2] = _ep("ep_0003", 42, None)
+    cand_missing[4] = _ep("ep_0002", 43, float("nan"))
+    deltas2 = BM._paired_deltas(base, cand_missing)
+    # seed42: ep1 delta 1 (ep2 base None skip, ep3 cand None skip)
+    # seed43: ep1 delta 1 (ep2 base NaN skip, ep3 delta 2)
+    assert deltas2 == pytest.approx([1.0, 1.0, 2.0])
+    stats2 = BM.paired_comparison_stats(base, cand_missing)
+    assert stats2["n"] == 3 and stats2["delta_mean_R"] == pytest.approx(4.0 / 3.0)
+
+
+def test_benchmark_multi_seed_cli_skips_missing_net_R_without_shifting_pairs(tmp_path, monkeypatch):
+    base_path = tmp_path / "base.parquet"
+    high_path = tmp_path / "high.parquet"
+    base_path.write_bytes(b"stub")
+    high_path.write_bytes(b"stub")
+    monkeypatch.setattr(BM, "load_bars_with_indicators", lambda path, interval: pd.DataFrame())
+    missing = {"base_missing": False, "cand_missing": False}
+
+    def fake_run_batch(base_df, high_df, **kwargs):
+        seed = kwargs["seed"]
+        use_cards = kwargs["use_cards"]
+        eps = []
+        for i in range(3):
+            base_val = float(seed) / 100.0 + i
+            net = base_val + (1.0 if use_cards else 0.0)
+            ep = _mk_ep(f"ep_{i + 1:04d}", 0.0)
+            ep["net_R"] = net
+            if not use_cards and seed == 42 and i == 1:
+                ep["net_R"] = None
+                missing["base_missing"] = True
+            if use_cards and seed == 43 and i == 1:
+                ep["net_R"] = float("nan")
+                missing["cand_missing"] = True
+            eps.append(ep)
+        return eps
+
+    monkeypatch.setattr(BM, "run_batch", fake_run_batch)
+    out_dir = tmp_path / "out"
+    rc = BM.main([
+        "--seeds", "42,43", "--decider", "dummy", "--episodes", "3",
+        "--base-path", str(base_path), "--high-path", str(high_path),
+        "--out-dir", str(out_dir), "--workers", "1",
+    ])
+    assert rc == 0
+    assert missing == {"base_missing": True, "cand_missing": True}
+    js = json.loads((out_dir / "benchmark_summary.json").read_text(encoding="utf-8"))
+    stats = js["statistics"]
+    # 6 raw pairs (2 seeds x 3 ids); 2 different pairs have one non-finite side -> 4 exact aligned pairs, all delta = +1
+    assert stats["n_pairs"] == 4 and stats["n"] == 4
+    assert stats["delta_mean_R"] == pytest.approx(1.0)
+    assert stats["ci95_low"] == pytest.approx(1.0)
+    assert stats["ci95_high"] == pytest.approx(1.0)
+
+
 def test_benchmark_compare_insufficient_samples_flag(tmp_path):
     base_dir = tmp_path / "base"
     evol_dir = tmp_path / "evol"

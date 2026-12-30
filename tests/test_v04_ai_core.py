@@ -58,6 +58,25 @@ def test_sanitize_card_text_strips_control_fences_delimiters_and_injection():
     assert len(capped) <= 40
 
 
+def test_sanitize_card_text_strips_partial_and_unclosed_boundary_tags():
+    cases = [
+        ("Observation <historical_experience_cards_data still valid", "Observation still valid"),
+        ("Observation </historical_experience_cards_data trailing note", "Observation trailing note"),
+        ("Observation <HISTORICAL_EXPERIENCE_CARDS_DATA", "Observation"),
+        ("Observation <system still bullish", "Observation still bullish"),
+        ("Observation </system broken", "Observation broken"),
+        ("Observation </experience_cards", "Observation"),
+        ("Observation <|im_start|system", "Observation"),
+    ]
+    for raw, expected in cases:
+        clean = K.sanitize_card_text(raw, 300)
+        low = clean.lower()
+        assert expected.lower() in low, f"legitimate text lost for {raw!r}: {clean!r}"
+        for bad in ("historical_experience_cards_data", "experience_cards",
+                    "<system", "</system", "<|im_start"):
+            assert bad not in low, f"partial tag {bad!r} survived in {clean!r}"
+
+
 def test_sanitize_card_enforces_field_caps_and_returns_clean_copy():
     original = {
         "card_id": "ep_1_b1",
@@ -254,6 +273,53 @@ def test_near_duplicate_suppression_on_pick_and_save(tmp_path, monkeypatch):
     assert {c["card_id"] for c in saved} == {"dup1", "diff"}
 
 
+def test_near_duplicate_safety_for_legacy_cards_without_metadata(tmp_path, monkeypatch):
+    monkeypatch.setattr(K.C, "CARDS_PER_SIDE", 5)
+    monkeypatch.setattr(K.C, "CARD_DEDUP_MIN_HOURS", 24.0)
+    monkeypatch.setattr(C, "CARD_DECAY_HALF_LIFE_DAYS", 0.0)
+    now = 1_800_000_000
+
+    # 1) Legacy cards with missing/empty timestamps must never be collapsed
+    legacy_base = {
+        "cycle": "震荡区间", "fmt": 2,
+        "decision": {"action": "place_stop", "side": "buy", "entry": 100, "sl": 95, "tp1": 105, "tp2": 110},
+        "result": {"outcome": "止盈", "R": 1.5},
+        "reason": "legacy breakout",
+    }
+    l1 = {"card_id": "legacy1", **legacy_base}
+    l2 = {"card_id": "legacy2", **legacy_base}
+    l3 = {**l1, "card_id": "legacy3", "meta": {"real_time_start": 0, "end_time": 0}}
+
+    orig_load = K.load_cards
+    monkeypatch.setattr(K, "load_cards", lambda _cycle: [l1, l2, l3])
+    picked = K.pick_cards("震荡区间", around_time=now)
+    assert {c["card_id"] for c in picked} == {"legacy1", "legacy2", "legacy3"}
+
+    monkeypatch.setattr(K, "load_cards", orig_load)
+    monkeypatch.setattr(C, "CARDS_DIR", tmp_path / "cards")
+    monkeypatch.setattr(C, "COMPRESSED_OUT_DIR", tmp_path / "cards" / "compressed_out")
+    monkeypatch.setattr(C, "COMPRESS_LOG", tmp_path / "cards" / "_compress_log.jsonl")
+    K.save_cards([l1, l2, l3])
+    assert {c["card_id"] for c in K.load_cards("震荡区间")} == {"legacy1", "legacy2", "legacy3"}
+
+    # 2) Timestamped legacy cards with distinct outcomes are preserved
+    o1 = _make_card("legacy_out1", end=now - 100, start=now - 200, fmt=2, reason="same legacy reason")
+    o1["result"] = {"outcome": "止盈", "R": 1.0}
+    o2 = _make_card("legacy_out2", end=now - 100, start=now - 200, fmt=2, reason="same legacy reason")
+    o2["result"] = {"outcome": "超时平仓", "R": 1.0}
+    # 3) Timestamped legacy cards with no content fingerprint at all are preserved
+    e1 = {"card_id": "empty1", "cycle": "震荡区间", "fmt": 2,
+          "meta": {"real_time_start": now - 200, "end_time": now - 100}}
+    e2 = {"card_id": "empty2", "cycle": "震荡区间", "fmt": 2,
+          "meta": {"real_time_start": now - 200, "end_time": now - 100}}
+    monkeypatch.setattr(K, "load_cards", lambda _cycle: [o1, o2, e1, e2])
+    monkeypatch.setattr(K.C, "CARDS_PER_SIDE", 5)
+    picked_more = K.pick_cards("震荡区间", around_time=now)
+    # e1/e2 are neutral (no score) but near-dup suppression in pick must not merge o1/o2
+    assert len(K._select_with_dedup([o1, o2], 5)) == 2
+    assert len(K._select_with_dedup([e1, e2], 5)) == 2
+
+
 def test_per_bar_retrieval_cache_refreshes_on_card_boundaries_and_no_future_leak(monkeypatch):
     monkeypatch.setattr(K.C, "CARDS_PER_SIDE", 2)
     monkeypatch.setattr(K.C, "CARD_DEDUP_MIN_HOURS", 0.0)
@@ -419,6 +485,32 @@ def _synthetic_df(n: int = 30) -> pd.DataFrame:
             "ema20": 100.0 + i, "tick_volume": 10.0, "atr": 1.0,
         })
     return pd.DataFrame(rows)
+
+
+def test_config_proxy_delattr_and_monkeypatch_delattr_clean_reset(monkeypatch):
+    orig = (C.TRAIN_END, C.TEST_START)
+    C.TRAIN_END = orig[0] + 111
+    C.TEST_START = orig[1] + 222
+    delattr(C, "TRAIN_END")
+    assert C.TRAIN_END == orig[0] and C.get_train_end() == orig[0]
+    delattr(C, "TEST_START")
+    assert C.TEST_START == orig[1] and C.get_test_start() == orig[1]
+
+    # monkeypatch.delattr resets cleanly and teardown restores original values
+    monkeypatch.setattr(C, "TRAIN_END", 9999)
+    monkeypatch.setattr(C, "TEST_START", 8888)
+    assert C.TRAIN_END == 9999 and C.TEST_START == 8888
+    monkeypatch.delattr(C, "TRAIN_END")
+    monkeypatch.delattr(C, "TEST_START")
+    assert C.TRAIN_END == orig[0] and C.TEST_START == orig[1]
+
+    # ContextVar scope still takes precedence after deletion, and deletion only resets base
+    with C.train_split_scope(500, 600):
+        C.TRAIN_END = 700
+        delattr(C, "TRAIN_END")
+        assert C.TRAIN_END == 500 and C.get_train_end() == 500
+        assert C.TEST_START == 600
+    assert C.TRAIN_END == orig[0] and C.TEST_START == orig[1]
 
 
 def test_strategy_pack_schema_and_balanced_bilingual_seeds():

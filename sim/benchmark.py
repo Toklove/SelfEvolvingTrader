@@ -81,25 +81,68 @@ def series_returns(episodes: list[dict[str, Any]]) -> list[float]:
     return [r for ep in episodes if (r := _episode_finite_R(ep)) is not None]
 
 
+def _episode_seed(ep: dict[str, Any]) -> Any:
+    for key in ("seed", "_seed", "_bench_seed"):
+        if ep.get(key) is not None:
+            return ep.get(key)
+    meta = ep.get("meta") or {}
+    if isinstance(meta, dict) and meta.get("seed") is not None:
+        return meta.get("seed")
+    return None
+
+
+def _episode_pair_keys(episodes: list[dict[str, Any]]) -> list[tuple]:
+    """Stable per-episode key: (seed, episode_id, occurrence) or positional fallback."""
+    seen: dict[tuple, int] = {}
+    keys: list[tuple] = []
+    for idx, ep in enumerate(episodes):
+        if not isinstance(ep, dict):
+            keys.append(("__index__", idx))
+            continue
+        eid = str(ep.get("episode_id") or "")
+        seed = _episode_seed(ep)
+        if eid:
+            base_key = (seed, eid)
+            occ = seen.get(base_key, 0)
+            seen[base_key] = occ + 1
+            keys.append((seed, eid, occ))
+        else:
+            keys.append(("__index__", idx))
+    return keys
+
+
 def _paired_deltas(base_episodes: list[dict[str, Any]],
                    candidate_episodes: list[dict[str, Any]]) -> list[float]:
-    """Pair baseline/candidate episodes by episode_id when uniquely aligned, else by order."""
-    def _ids_usable(items):
-        ids = [str(ep.get("episode_id") or "") for ep in items]
-        return bool(ids) and all(ids) and len(set(ids)) == len(ids)
+    """Pair episodes by (seed, episode_id, occurrence); include only pairs finite on BOTH sides.
 
-    pair_list: list[tuple[float, float]] = []
-    if _ids_usable(base_episodes) and _ids_usable(candidate_episodes):
-        b_map = {str(ep.get("episode_id")): _episode_finite_R(ep) for ep in base_episodes}
-        c_map = {str(ep.get("episode_id")): _episode_finite_R(ep) for ep in candidate_episodes}
-        common = [eid for eid in b_map if eid in c_map and b_map[eid] is not None and c_map[eid] is not None]
-        if common:
-            pair_list = [(b_map[eid], c_map[eid]) for eid in common]
-    if not pair_list:
-        b_vals = series_returns(base_episodes)
-        c_vals = series_returns(candidate_episodes)
-        pair_list = list(zip(b_vals, c_vals))
-    return [cand - base for base, cand in pair_list]
+    Never filters one side independently before zipping (which would shift all subsequent
+    pairs when an episode has None/NaN net_R). Falls back to raw positional zip only when
+    no episode keys overlap (e.g. --compare directories with arbitrary distinct IDs).
+    """
+    base_keys = _episode_pair_keys(base_episodes)
+    cand_keys = _episode_pair_keys(candidate_episodes)
+    cand_by_key = {key: _episode_finite_R(ep) for key, ep in zip(cand_keys, candidate_episodes)}
+    if set(base_keys) & set(cand_by_key):
+        deltas: list[float] = []
+        for key, base_ep in zip(base_keys, base_episodes):
+            if key not in cand_by_key:
+                continue
+            base_r = _episode_finite_R(base_ep)
+            cand_r = cand_by_key[key]
+            if base_r is None or cand_r is None:
+                continue
+            deltas.append(cand_r - base_r)
+        return deltas
+    # Positional fallback: iterate raw pairs BEFORE filtering so one missing/NaN side
+    # drops only that exact pair instead of misaligning all following episodes.
+    deltas = []
+    for base_ep, cand_ep in zip(base_episodes, candidate_episodes):
+        base_r = _episode_finite_R(base_ep)
+        cand_r = _episode_finite_R(cand_ep)
+        if base_r is None or cand_r is None:
+            continue
+        deltas.append(cand_r - base_r)
+    return deltas
 
 
 def bootstrap_ci95(deltas: list[float], *, n_boot: int = 2000, seed: int = 20260410) -> tuple[float | None, float | None]:
@@ -580,9 +623,16 @@ def main(argv: list[str] | None = None) -> int:
                 costs=costs, workers=workers, verbose=True,
             )
             print(f"[Benchmark 1/2] Running Baseline (No Cards) on {args.symbol} {args.interval} ({args.split}) seed={run_seed} ({idx}/{len(seeds)})...")
-            ep_base_all.extend(run_batch(base_df, high_df, use_cards=False, **common))
+            base_run = run_batch(base_df, high_df, use_cards=False, **common)
             print(f"[Benchmark 2/2] Running Evolved (With Cards) on {args.symbol} {args.interval} ({args.split}) seed={run_seed} ({idx}/{len(seeds)})...")
-            ep_evol_all.extend(run_batch(base_df, high_df, use_cards=True, **common))
+            evol_run = run_batch(base_df, high_df, use_cards=True, **common)
+            for ep in (*base_run, *evol_run):
+                if isinstance(ep, dict):
+                    ep.setdefault("meta", {})
+                    if isinstance(ep["meta"], dict):
+                        ep["meta"]["seed"] = run_seed
+            ep_base_all.extend(base_run)
+            ep_evol_all.extend(evol_run)
 
         series_list = [
             build_series("Baseline (No Cards)", ep_base_all, input_price_per_1m=args.input_price, output_price_per_1m=args.output_price),
