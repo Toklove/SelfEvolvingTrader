@@ -116,7 +116,7 @@ def test_web_ui_static_safety_auth_and_poll_contract():
     assert "safetyHaltBanner" in app_src
 
     # Polling hygiene: no bare setInterval; backoff-aware recursive setTimeout,
-    # visibility handling, beforeunload teardown and EventSource cleanup.
+    # visibility handling, beforeunload teardown and authenticated fetch SSE stream.
     assert "setInterval" not in app_src
     assert "clearInterval" not in app_src
     assert "setTimeout(run," in app_src
@@ -126,8 +126,55 @@ def test_web_ui_static_safety_auth_and_poll_contract():
     assert "visibilitychange" in app_src
     assert "beforeunload" in app_src
     assert "teardownPollers" in app_src
-    assert "stream.close()" in app_src
-    assert "new EventSource" in app_src
+    assert "inFlight" in app_src
+    assert "new EventSource" not in app_src
+    assert "EventSource" not in app_src
+    assert "AbortController" in app_src
+    assert "disconnectStream" in app_src
+    assert "controller.abort()" in app_src
+    assert 'apiFetch("/api/stream"' in app_src
+    assert 'Accept: "text/event-stream"' in app_src
+    assert 'TextDecoder("utf-8", { stream: true })' in app_src
+    assert "streamController" in app_src
+
+
+def test_web_ui_esc_escapes_html_and_quotes():
+    app_src = _read("app.js")
+    match = re.search(r"const esc = [^\n]+;", app_src)
+    assert match, "esc helper not found"
+    assert '"&quot;"' in match.group(0) and '"&#39;"' in match.group(0)
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = match.group(0) + '\nconsole.log(esc("&<>\\"\'"));\n'
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "&amp;&lt;&gt;&quot;&#39;"
+
+
+def test_stream_endpoint_requires_x_api_key_when_token_configured(monkeypatch):
+    prev = (SRV.DEMO_MODE, SRV.demo_engine, SRV.manager, SRV.engine)
+    try:
+        engine = SRV.enable_demo_mode()
+
+        def _bounded_stream():
+            yield 'event: snapshot\ndata: {"log": [], "cur": null}\n\n'
+
+        monkeypatch.setattr(engine, "stream_events", _bounded_stream)
+        token = "wave2-stream-test-token"
+        monkeypatch.setenv("TRADER_API_TOKEN", token)
+        client = TestClient(SRV.app)
+
+        unauth = client.get("/api/stream")
+        assert unauth.status_code == 401
+
+        with client.stream("GET", "/api/stream", headers={"X-API-Key": token}) as resp:
+            assert resp.status_code == 200
+            assert resp.headers["content-type"].startswith("text/event-stream")
+            body = resp.read()
+        assert b"event: snapshot" in body
+    finally:
+        SRV.DEMO_MODE, SRV.demo_engine, SRV.manager, SRV.engine = prev
 
 
 def test_web_ui_demo_end_to_end_http_and_api_token_auth(monkeypatch):

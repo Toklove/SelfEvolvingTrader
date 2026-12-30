@@ -28,7 +28,7 @@
   const hm = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const mdhm = t => { const d = new Date(t * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`; };
   const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
-  const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   /* ---------------- 会话鉴权与 API 请求封装 ---------------- */
   const API_TOKEN_KEY = "set_api_token";
@@ -38,10 +38,13 @@
   }
   function setApiToken(value) {
     const token = String(value || "").trim();
+    let prev = "";
+    try { prev = sessionStorage.getItem(API_TOKEN_KEY) || ""; } catch { /* sessionStorage unavailable */ }
     try {
       if (token) sessionStorage.setItem(API_TOKEN_KEY, token);
       else sessionStorage.removeItem(API_TOKEN_KEY);
     } catch { /* sessionStorage unavailable */ }
+    return prev !== token;
   }
   async function apiFetch(url, options = {}) {
     const opts = Object.assign({}, options);
@@ -62,7 +65,7 @@
 
   /* ---------------- 递归 setTimeout 轮询器（指数退避 + 页面可见性） ---------------- */
   function createPoll(task, baseMs, maxMs = 60000) {
-    let timer = null, failures = 0, active = false;
+    let timer = null, failures = 0, active = false, inFlight = false, followUp = false;
     const delay = () => Math.min(maxMs, baseMs * Math.pow(2, failures));
     const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
     const schedule = () => {
@@ -73,23 +76,33 @@
     const run = async () => {
       timer = null;
       if (!active) return;
+      if (inFlight) { followUp = true; return; }
       if (document.hidden) { schedule(); return; }
+      inFlight = true;
       let ok = false;
-      try { ok = await task(); } catch { ok = false; }
+      try { ok = await task(); } catch { ok = false; } finally { inFlight = false; }
       if (!active) return;
       failures = ok === false ? failures + 1 : 0;
+      if (followUp) { followUp = false; failures = 0; run(); return; }
       schedule();
     };
     return {
       start(immediate = true) {
         if (active) return;
-        active = true; failures = 0; clear();
+        active = true; failures = 0; followUp = false; clear();
         if (immediate) run(); else schedule();
       },
-      stop() { active = false; failures = 0; clear(); },
-      poke() { if (!active) return; failures = 0; clear(); run(); },
+      stop() { active = false; failures = 0; followUp = false; clear(); },
+      poke() {
+        if (!active) return;
+        failures = 0;
+        clear();
+        if (inFlight) { followUp = true; return; }
+        run();
+      },
       get running() { return active; },
       get failures() { return failures; },
+      get inFlight() { return inFlight; },
     };
   }
 
@@ -195,8 +208,8 @@
   let lastM15Len = 0, lastM15T = 0, firstLoad = true, lastBarT = 0, lastMarket = "";
 
   // 每次换市场或变更品种/周期都开启新一代视图，旧请求即使晚到也不能覆盖它。
-  let view = new AbortController(), activeId = null, stream = null, mutating = false;
-  let streamReconnectTimer = null, streamFailures = 0;
+  let view = new AbortController(), activeId = null, mutating = false;
+  let streamController = null, streamTokenUsed = null, streamReconnectTimer = null, streamFailures = 0;
   let marketData = null, marketVersion = 0, readErrorSeq = 0;
   const marketHeaders = () => activeId ? { "X-Market-Id": activeId } : {};
   const displayKey = key => activeId ? `market:${activeId}:${key}` : key;
@@ -598,8 +611,7 @@
 
   function resetView(id) {
     view.abort(); view = new AbortController();
-    stream?.close(); stream = null;
-    if (streamReconnectTimer !== null) { clearTimeout(streamReconnectTimer); streamReconnectTimer = null; }
+    disconnectStream();
     streamFailures = 0;
     marketPoller.stop(); marketData = null;
     $('marketList').replaceChildren();
@@ -1172,58 +1184,122 @@
 
   function setLive(on) { $("streamBox").classList.toggle("live", on); }
 
+  function disconnectStream() {
+    if (streamReconnectTimer !== null) { clearTimeout(streamReconnectTimer); streamReconnectTimer = null; }
+    if (streamController) {
+      const ctrl = streamController;
+      streamController = null;
+      try { ctrl.abort(); } catch { /* ignore */ }
+    }
+    setLive(false);
+  }
+
   function scheduleStreamReconnect() {
     if (streamReconnectTimer !== null) return;
     const wait = Math.min(60000, 3000 * Math.pow(2, streamFailures));
     streamFailures = Math.min(streamFailures + 1, 5);
     streamReconnectTimer = setTimeout(() => {
       streamReconnectTimer = null;
-      if (document.hidden || stream) return;
+      if (document.hidden || streamController) return;
       connectStream();
     }, wait);
   }
 
-  function connectStream() {
-    stream?.close();
-    if (streamReconnectTimer !== null) { clearTimeout(streamReconnectTimer); streamReconnectTimer = null; }
-    const es = stream = new EventSource("/api/stream");
-    es.onopen = () => { if (stream === es) streamFailures = 0; };
-    const on = (type, handler) => es.addEventListener(type, e => {
-      if (stream === es) handler(e);
-    });
-    on("snapshot", e => {
-      const d = JSON.parse(e.data);
-      pane.querySelectorAll(".seg").forEach(x => x.remove()); segs.clear();
-      for (const x of d.log) if (!segs.has(x.id)) makeSeg(x, true);
-      const cur = d.cur;
-      if (cur && cur.id && !segs.has(cur.id) && (cur.reasoning || cur.content || !cur.done)) { liveSeg = makeSeg(cur, true); }
-      setLive(!!(cur && !cur.done));
-    });
-    on("start", e => {
-      const d = JSON.parse(e.data);
-      if (d.done && !d.reasoning && !d.content) return;   // 切换时的空段，不显示
-      liveSeg = segs.get(d.id) || makeSeg(d, false);
-      setLive(!d.done);
-    });
-    on("delta", e => {
-      const d = JSON.parse(e.data);
-      const g = segs.get(d.id); if (!g) return;
-      feedSeg(g, d.reasoning || "", d.content || "");
-      setLive(true);
-    });
-    on("end", e => {
-      const d = JSON.parse(e.data);
-      const g = segs.get(d.id); if (g) { g.done = true; scheduleTypeLoop(); }
+  async function connectStream() {
+    disconnectStream();
+    const controller = new AbortController();
+    streamController = controller;
+    streamTokenUsed = getApiToken();
+    const isCurrent = () => streamController === controller;
+    const failAndSchedule = () => {
+      if (!isCurrent()) return;
+      streamController = null;
       setLive(false);
-    });
-    es.onerror = () => {
-      if (stream !== es) return;
-      setLive(false);
-      es.close();
-      if (stream === es) stream = null;
       if (activeId) loadState();
       scheduleStreamReconnect();
     };
+    const dispatch = (type, dataStr) => {
+      if (!isCurrent()) return;
+      let d;
+      try { d = JSON.parse(dataStr); } catch { return; }
+      if (type === "snapshot") {
+        pane.querySelectorAll(".seg").forEach(x => x.remove()); segs.clear();
+        for (const x of (d.log || [])) if (!segs.has(x.id)) makeSeg(x, true);
+        const cur = d.cur;
+        if (cur && cur.id && !segs.has(cur.id) && (cur.reasoning || cur.content || !cur.done)) { liveSeg = makeSeg(cur, true); }
+        setLive(!!(cur && !cur.done));
+      } else if (type === "start") {
+        if (d.done && !d.reasoning && !d.content) return;   // 切换时的空段，不显示
+        liveSeg = segs.get(d.id) || makeSeg(d, false);
+        setLive(!d.done);
+      } else if (type === "delta") {
+        const g = segs.get(d.id); if (!g) return;
+        feedSeg(g, d.reasoning || "", d.content || "");
+        setLive(true);
+      } else if (type === "end") {
+        const g = segs.get(d.id); if (g) { g.done = true; scheduleTypeLoop(); }
+        setLive(false);
+      }
+    };
+    const handleBlock = (block) => {
+      if (!isCurrent()) return;
+      let eventType = "message";
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue;
+        const colon = rawLine.indexOf(":");
+        const field = colon === -1 ? rawLine : rawLine.slice(0, colon);
+        let value = colon === -1 ? "" : rawLine.slice(colon + 1);
+        if (value.startsWith(" ")) value = value.slice(1);
+        if (field === "event") eventType = value;
+        else if (field === "data") dataLines.push(value);
+      }
+      if (!dataLines.length) return;
+      dispatch(eventType, dataLines.join("\n"));
+    };
+    let res;
+    try {
+      res = await apiFetch("/api/stream", {
+        headers: { Accept: "text/event-stream" },
+        signal: controller.signal,
+        cache: "no-store",
+      });
+    } catch {
+      if (controller.signal.aborted || !isCurrent()) return;
+      failAndSchedule();
+      return;
+    }
+    if (controller.signal.aborted || !isCurrent()) return;
+    if (res.status === 401 || res.status === 403) {
+      try { controller.abort(); } catch { /* ignore */ }
+      failAndSchedule();
+      return;
+    }
+    if (!res.ok || !res.body) {
+      try { controller.abort(); } catch { /* ignore */ }
+      failAndSchedule();
+      return;
+    }
+    streamFailures = 0;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8", { stream: true });
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (controller.signal.aborted || !isCurrent()) return;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop();
+        for (const block of parts) handleBlock(block);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleBlock(buffer);
+    } catch {
+      if (controller.signal.aborted || !isCurrent()) return;
+    }
+    if (!controller.signal.aborted && isCurrent()) failAndSchedule();
   }
 
   function renderPosition(s) {
@@ -1933,7 +2009,13 @@
     if (tokenInput) {
       tokenInput.value = getApiToken();
       tokenInput.oninput = () => setApiToken(tokenInput.value);
-      tokenInput.onchange = () => { setApiToken(tokenInput.value); };
+      tokenInput.onchange = () => {
+        const changed = setApiToken(tokenInput.value);
+        if (changed || streamTokenUsed !== getApiToken()) {
+          streamFailures = 0;
+          connectStream();
+        }
+      };
     }
     const liveConfirmRequired = () => !(CFG.exec && CFG.exec.live_confirm_required === false);
     const updateLiveConfirmVis = () => {
@@ -2605,8 +2687,8 @@
   function teardownPollers() {
     for (const p of allPollers) p.stop();
     stopTrainPoll();
-    if (streamReconnectTimer !== null) { clearTimeout(streamReconnectTimer); streamReconnectTimer = null; }
-    if (stream) { stream.close(); stream = null; }
+    disconnectStream();
+    streamFailures = 0;
     view.abort();
     if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
   }
@@ -2623,7 +2705,7 @@
     if (!ovRaf) ovRaf = requestAnimationFrame(drawOverlay);
     if (!heatRaf) heatRaf = requestAnimationFrame(drawHeat);
     scheduleTypeLoop();
-    if (!stream) connectStream();
+    if (!streamController) connectStream();
     for (const p of allPollers) p.poke();
   });
 
