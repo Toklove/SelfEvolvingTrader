@@ -28,7 +28,83 @@
   const hm = t => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const mdhm = t => { const d = new Date(t * 1000); return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm(t)}`; };
   const fx = (v, d = 2) => (v === null || v === undefined || v === 0 || isNaN(v)) ? "—" : Number(v).toFixed(d);
-  const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  /* ---------------- 会话鉴权与 API 请求封装 ---------------- */
+  const API_TOKEN_KEY = "set_api_token";
+  let authToastAt = 0;
+  function getApiToken() {
+    try { return sessionStorage.getItem(API_TOKEN_KEY) || ""; } catch { return ""; }
+  }
+  function setApiToken(value) {
+    const token = String(value || "").trim();
+    let prev = "";
+    try { prev = sessionStorage.getItem(API_TOKEN_KEY) || ""; } catch { /* sessionStorage unavailable */ }
+    try {
+      if (token) sessionStorage.setItem(API_TOKEN_KEY, token);
+      else sessionStorage.removeItem(API_TOKEN_KEY);
+    } catch { /* sessionStorage unavailable */ }
+    return prev !== token;
+  }
+  async function apiFetch(url, options = {}) {
+    const opts = Object.assign({}, options);
+    const headers = new Headers(options.headers || {});
+    const token = getApiToken();
+    if (token) headers.set("X-API-Key", token);
+    opts.headers = headers;
+    const res = await fetch(url, opts);
+    if (res.status === 401 || res.status === 403) {
+      const now = Date.now();
+      if (now - authToastAt > 3000) {
+        authToastAt = now;
+        toast(token ? T("auth_token_invalid") : T("auth_token_required"));
+      }
+    }
+    return res;
+  }
+
+  /* ---------------- 递归 setTimeout 轮询器（指数退避 + 页面可见性） ---------------- */
+  function createPoll(task, baseMs, maxMs = 60000) {
+    let timer = null, failures = 0, active = false, inFlight = false, followUp = false;
+    const delay = () => Math.min(maxMs, baseMs * Math.pow(2, failures));
+    const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
+    const schedule = () => {
+      if (!active) return;
+      clear();
+      timer = setTimeout(run, document.hidden ? Math.max(baseMs, 1000) : delay());
+    };
+    const run = async () => {
+      timer = null;
+      if (!active) return;
+      if (inFlight) { followUp = true; return; }
+      if (document.hidden) { schedule(); return; }
+      inFlight = true;
+      let ok = false;
+      try { ok = await task(); } catch { ok = false; } finally { inFlight = false; }
+      if (!active) return;
+      failures = ok === false ? failures + 1 : 0;
+      if (followUp) { followUp = false; failures = 0; run(); return; }
+      schedule();
+    };
+    return {
+      start(immediate = true) {
+        if (active) return;
+        active = true; failures = 0; followUp = false; clear();
+        if (immediate) run(); else schedule();
+      },
+      stop() { active = false; failures = 0; followUp = false; clear(); },
+      poke() {
+        if (!active) return;
+        failures = 0;
+        clear();
+        if (inFlight) { followUp = true; return; }
+        run();
+      },
+      get running() { return active; },
+      get failures() { return failures; },
+      get inFlight() { return inFlight; },
+    };
+  }
 
   /* ---------------- 图表 ---------------- */
   function makeChart(el, opts = {}) {
@@ -132,8 +208,9 @@
   let lastM15Len = 0, lastM15T = 0, firstLoad = true, lastBarT = 0, lastMarket = "";
 
   // 每次换市场或变更品种/周期都开启新一代视图，旧请求即使晚到也不能覆盖它。
-  let view = new AbortController(), activeId = null, stream = null, mutating = false;
-  let marketTimer = null, marketData = null, marketVersion = 0;
+  let view = new AbortController(), activeId = null, mutating = false;
+  let streamController = null, streamTokenUsed = null, streamReconnectTimer = null, streamFailures = 0;
+  let marketData = null, marketVersion = 0, readErrorSeq = 0;
   const marketHeaders = () => activeId ? { "X-Market-Id": activeId } : {};
   const displayKey = key => activeId ? `market:${activeId}:${key}` : key;
   const matchesView = data => !data.market_id || data.market_id === activeId;
@@ -144,30 +221,34 @@
     if (pendingReads.get(key) === signal) return;
     pendingReads.set(key, signal);
     try {
-      const res = await fetch(path, { cache: 'no-store', signal });
+      const res = await apiFetch(path, { cache: 'no-store', signal });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || T("err_disconnected"));
       if (!signal.aborted && (key === '/api/state' || matchesView(data))) return data;
     } catch (e) {
-      if (!signal.aborted && key === '/api/state') setAi({ err: T("err_disconnected") });
+      if (!signal.aborted) {
+        readErrorSeq++;
+        if (key === '/api/state') setAi({ err: T("err_disconnected") });
+      }
     } finally {
       if (pendingReads.get(key) === signal) pendingReads.delete(key);
     }
   }
 
   async function loadBars() {
-    if (!S || mutating) return;
+    if (!S || mutating) return true;
+    const errSeq = readErrorSeq;
     const current = view, d = await readView('/api/bars');
-    if (!d || view !== current) return;
+    if (!d || view !== current) return readErrorSeq === errSeq;
     if (d.booting) {
       if (lastMarket) {
         [m15c, m15e, h1c, h1e, h1v, h1cvd].forEach(series => series.setData([]));
         startMarket("");
       }
-      return;
+      return readErrorSeq === errSeq;
     }
     const market = JSON.stringify(d.market || []);
-    if (d.market && market !== JSON.stringify([S.source, S.symbol, S.interval])) return;
+    if (d.market && market !== JSON.stringify([S.source, S.symbol, S.interval])) return true;
     if (market !== lastMarket) startMarket(market);
     const m = d.m15.map(b => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close }));
     const lastT = m.length ? m[m.length - 1].time : 0;
@@ -208,6 +289,7 @@
         try { h1c.update(d.forming_h1); } catch { /* ignore */ }
       }
     }
+    return readErrorSeq === errSeq;
   }
 
   function releaseHeat() {
@@ -415,12 +497,13 @@
   }
 
   async function loadHeat() {
-    if (document.hidden || !S || mutating || S.booting || !isBinanceSource(S.source)) return;
+    if (document.hidden || !S || mutating || S.booting || !isBinanceSource(S.source)) return true;
+    const errSeq = readErrorSeq;
     try {
       const since = HEAT && HEAT.last ? HEAT.last - 2 * HEAT.colSec : 0;
       const current = view, d = await readView(`/api/heat?since=${since}`);
-      if (!d || current !== view) return;
-      if (d.booting || d.available === false || (S && !isBinanceSource(S.source))) { releaseHeat(); return; }
+      if (!d || current !== view) return readErrorSeq === errSeq;
+      if (d.booting || d.available === false || (S && !isBinanceSource(S.source))) { releaseHeat(); return true; }
       if (!HEAT || d.key !== HEAT.key) {         // 第一次、换品种、换周期、服务重启：从头来
         releaseHeat();
         HEAT = { key: d.key, cols: new Map(), last: 0, ver: 0, img: null, cv: null, ref: d.price || 0 };
@@ -441,7 +524,8 @@
         HEAT.img = buildHeatImg();
       }
       HEAT.ver++;
-    } catch { /* 下次再试 */ }
+      return readErrorSeq === errSeq;
+    } catch { return false; }
   }
 
   function drawHeat() {
@@ -527,7 +611,11 @@
 
   function resetView(id) {
     view.abort(); view = new AbortController();
-    stream?.close(); stream = null;
+    disconnectStream();
+    streamFailures = 0;
+    marketPoller.stop(); marketData = null;
+    $('marketList').replaceChildren();
+    stopTrainPoll();
     activeId = id; S = null; lastPrice = null; CFG = {}; cfgLoaded = false;
     startMarket('');
     [m15c, m15e, h1c, h1e, h1v].forEach(series => series.setData([]));
@@ -591,13 +679,16 @@
   }
 
   async function loadMarkets() {
-    if (document.hidden || !activeId || mutating) return;
+    if (document.hidden || !activeId || mutating) return true;
+    const errSeq = readErrorSeq;
     const version = marketVersion, current = view;
     const data = await readView('/api/markets');
-    if (!data || !Array.isArray(data.markets) || version !== marketVersion || current !== view || mutating) return;
-    if (data.active !== activeId) { loadState(); return; }
+    if (!data || !Array.isArray(data.markets) || version !== marketVersion || current !== view || mutating) return readErrorSeq === errSeq;
+    if (data.active !== activeId) { loadState(); return true; }
     renderMarkets(data);
+    return true;
   }
+  const marketPoller = createPoll(loadMarkets, 2000, 60000);
 
   async function changeMarkets(path, method, body) {
     if (!activeId || mutating) return;
@@ -605,7 +696,7 @@
     $('marketStrip').inert = $('main').inert = $('aiPill').disabled = $('marketForm').inert = true;
     $('marketError').textContent = '';
     try {
-      const res = await fetch('/api/markets' + path, { method, headers: { 'Content-Type': 'application/json' },
+      const res = await apiFetch('/api/markets' + path, { method, headers: { 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || T("watch_op_fail"));
@@ -728,15 +819,16 @@
   $("cancelBinanceAssist").onclick = () => $("binanceAssistDialog").close();
 
   async function loadState() {
-    if (mutating) return;
+    if (mutating) return true;
+    const errSeq = readErrorSeq;
     const current = view, s = await readView('/api/state');
-    if (!s || view !== current || mutating) return;
+    if (!s || view !== current || mutating) return readErrorSeq === errSeq;
     const id = s.multi_market ? s.market_id : null;
     if (id !== activeId || (S && marketKey(S) !== marketKey(s))) resetView(id);
     $('marketStrip').hidden = !id;
-    if (id && !marketTimer) marketTimer = setInterval(loadMarkets, 2000);
-    if (!id && marketTimer) {
-      clearInterval(marketTimer); marketTimer = null; marketData = null;
+    if (id && !marketPoller.running) marketPoller.start(false);
+    if (!id && marketPoller.running) {
+      marketPoller.stop(); marketData = null;
       $('marketList').replaceChildren();
     }
     const first = !S, ready = first || (S.booting && !s.booting);
@@ -766,7 +858,7 @@
       if (cdBox) cdBox.title = s.interval ? T("countdown_title_tf", { tf: s.interval }) : T("countdown_title");
       $("aiPill").title = s.error || T("connecting_feed");
       setAi({ err: s.error || T("connecting_feed") });
-      return;
+      return readErrorSeq === errSeq;
     }
     $("aiPill").title = T("ai_pill_title");
     renderTop(s);
@@ -775,6 +867,76 @@
     setEvents(s);
     renderDecision(s); renderPosition(s); renderTimeline(s); renderSummary(s);
     if (s.error && !s.connectivity_failed) toast(s.error);
+    return readErrorSeq === errSeq;
+  }
+
+  /* ---------------- 安全锁定 / 对账状态展示 ---------------- */
+  function reconcileStatusLabel(status) {
+    const map = {
+      skipped: "ex_recon_status_skipped",
+      ok: "ex_recon_status_ok",
+      drift: "ex_recon_status_drift",
+      halted: "ex_recon_status_halted",
+      error: "ex_recon_status_error",
+      acknowledged: "ex_recon_status_acknowledged",
+      acknowledged_force: "ex_recon_status_acknowledged_force",
+    };
+    if (!status) return T("ex_recon_status_none");
+    return map[status] ? T(map[status]) : String(status);
+  }
+  function execSafetyInfo(d) {
+    const c = (d && d.config) || {};
+    const rec = (d && d.reconcile) || {};
+    const reconcileHalted = Boolean(
+      d && d.reconcile_halted !== undefined ? d.reconcile_halted
+        : (c.reconcile_halted !== undefined ? c.reconcile_halted : rec.halted));
+    const safetyHalted = Boolean(
+      d && d.safety_halted !== undefined ? d.safety_halted
+        : (c.safety_halted !== undefined ? c.safety_halted : rec.safety_halted));
+    const breakerForceClosed = Boolean(
+      d && d.breaker_force_closed !== undefined ? d.breaker_force_closed : c.breaker_force_closed);
+    const pnlSource = (d && d.pnl_source) || c.pnl_source || "engine";
+    const reconcileStatus = (d && d.reconcile_last_status) || c.reconcile_last_status || rec.last_status || "";
+    const reconcileTs = Number((d && d.reconcile_last_ts) || c.reconcile_last_ts || rec.last_ts || 0);
+    const reconcileReason = (d && d.reconcile_halt_reason) || c.reconcile_halt_reason || rec.halt_reason || "";
+    const safetyReason = (d && d.safety_halt_reason) || c.safety_halt_reason || rec.safety_halt_reason || "";
+    let drifts = [];
+    if (d && Array.isArray(d.reconcile_last_drifts)) drifts = d.reconcile_last_drifts;
+    else if (Array.isArray(c.reconcile_last_drifts)) drifts = c.reconcile_last_drifts;
+    else if (Array.isArray(rec.last_drifts)) drifts = rec.last_drifts;
+    return {
+      reconcileHalted, safetyHalted, breakerForceClosed, pnlSource,
+      reconcileStatus, reconcileTs, reconcileReason, safetyReason, drifts,
+    };
+  }
+  function updateSafetyBanner(d) {
+    const el = $("safetyHaltBanner");
+    if (!el) return;
+    const info = execSafetyInfo(d);
+    const parts = [];
+    if (info.safetyHalted) parts.push(`${T("safety_banner_safety")}${info.safetyReason ? `: ${info.safetyReason}` : ""}`);
+    if (info.reconcileHalted) parts.push(`${T("safety_banner_reconcile")}${info.reconcileReason ? `: ${info.reconcileReason}` : ""}`);
+    if (!parts.length) { el.hidden = true; el.textContent = ""; return; }
+    el.textContent = parts.join(" · ");
+    el.hidden = false;
+  }
+  function renderExecSafetyBox(box, d) {
+    if (!box) return;
+    const info = execSafetyInfo(d);
+    const pnlLabel = info.pnlSource === "exchange" ? T("ex_pnl_exchange")
+      : info.pnlSource === "engine_fallback" ? T("ex_pnl_engine_fallback")
+      : info.pnlSource === "engine" ? T("ex_pnl_engine")
+      : String(info.pnlSource);
+    const tsTxt = info.reconcileTs ? hm(info.reconcileTs) : "—";
+    const driftTxt = info.drifts.length
+      ? ` · ${T("ex_reconcile_drifts")}: ${esc(info.drifts.join(", "))}` : "";
+    box.innerHTML = `<div class="exec-safety-grid">
+      <span>${T("ex_reconcile_halted")}: <b class="${info.reconcileHalted ? "exec-bad" : "exec-ok"}">${info.reconcileHalted ? T("ex_yes") : T("ex_no")}</b>${info.reconcileReason ? ` <small>(${esc(info.reconcileReason)})</small>` : ""}</span>
+      <span>${T("ex_safety_halted")}: <b class="${info.safetyHalted ? "exec-bad" : "exec-ok"}">${info.safetyHalted ? T("ex_yes") : T("ex_no")}</b>${info.safetyReason ? ` <small>(${esc(info.safetyReason)})</small>` : ""}</span>
+      <span>${T("ex_breaker_force_closed")}: <b>${info.breakerForceClosed ? T("ex_yes") : T("ex_no")}</b></span>
+      <span>${T("ex_pnl_source")}: <b>${esc(pnlLabel)}</b></span>
+      <span>${T("ex_reconcile_last")}: <b>${esc(reconcileStatusLabel(info.reconcileStatus))}</b> <small>${esc(tsTxt)}</small>${driftTxt}</span>
+    </div>`;
   }
 
   function setAi({ main, sub, cls = "", err }) {
@@ -1022,42 +1184,122 @@
 
   function setLive(on) { $("streamBox").classList.toggle("live", on); }
 
-  function connectStream() {
-    stream?.close();
-    const es = stream = new EventSource("/api/stream");
-    const on = (type, handler) => es.addEventListener(type, e => {
-      if (stream === es) handler(e);
-    });
-    on("snapshot", e => {
-      const d = JSON.parse(e.data);
-      pane.querySelectorAll(".seg").forEach(x => x.remove()); segs.clear();
-      for (const x of d.log) if (!segs.has(x.id)) makeSeg(x, true);
-      const cur = d.cur;
-      if (cur && cur.id && !segs.has(cur.id) && (cur.reasoning || cur.content || !cur.done)) { liveSeg = makeSeg(cur, true); }
-      setLive(!!(cur && !cur.done));
-    });
-    on("start", e => {
-      const d = JSON.parse(e.data);
-      if (d.done && !d.reasoning && !d.content) return;   // 切换时的空段，不显示
-      liveSeg = segs.get(d.id) || makeSeg(d, false);
-      setLive(!d.done);
-    });
-    on("delta", e => {
-      const d = JSON.parse(e.data);
-      const g = segs.get(d.id); if (!g) return;
-      feedSeg(g, d.reasoning || "", d.content || "");
-      setLive(true);
-    });
-    on("end", e => {
-      const d = JSON.parse(e.data);
-      const g = segs.get(d.id); if (g) { g.done = true; scheduleTypeLoop(); }
-      setLive(false);
-    });
-    es.onerror = () => {
-      if (stream !== es) return;
+  function disconnectStream() {
+    if (streamReconnectTimer !== null) { clearTimeout(streamReconnectTimer); streamReconnectTimer = null; }
+    if (streamController) {
+      const ctrl = streamController;
+      streamController = null;
+      try { ctrl.abort(); } catch { /* ignore */ }
+    }
+    setLive(false);
+  }
+
+  function scheduleStreamReconnect() {
+    if (streamReconnectTimer !== null) return;
+    const wait = Math.min(60000, 3000 * Math.pow(2, streamFailures));
+    streamFailures = Math.min(streamFailures + 1, 5);
+    streamReconnectTimer = setTimeout(() => {
+      streamReconnectTimer = null;
+      if (document.hidden || streamController) return;
+      connectStream();
+    }, wait);
+  }
+
+  async function connectStream() {
+    disconnectStream();
+    const controller = new AbortController();
+    streamController = controller;
+    streamTokenUsed = getApiToken();
+    const isCurrent = () => streamController === controller;
+    const failAndSchedule = () => {
+      if (!isCurrent()) return;
+      streamController = null;
       setLive(false);
       if (activeId) loadState();
+      scheduleStreamReconnect();
     };
+    const dispatch = (type, dataStr) => {
+      if (!isCurrent()) return;
+      let d;
+      try { d = JSON.parse(dataStr); } catch { return; }
+      if (type === "snapshot") {
+        pane.querySelectorAll(".seg").forEach(x => x.remove()); segs.clear();
+        for (const x of (d.log || [])) if (!segs.has(x.id)) makeSeg(x, true);
+        const cur = d.cur;
+        if (cur && cur.id && !segs.has(cur.id) && (cur.reasoning || cur.content || !cur.done)) { liveSeg = makeSeg(cur, true); }
+        setLive(!!(cur && !cur.done));
+      } else if (type === "start") {
+        if (d.done && !d.reasoning && !d.content) return;   // 切换时的空段，不显示
+        liveSeg = segs.get(d.id) || makeSeg(d, false);
+        setLive(!d.done);
+      } else if (type === "delta") {
+        const g = segs.get(d.id); if (!g) return;
+        feedSeg(g, d.reasoning || "", d.content || "");
+        setLive(true);
+      } else if (type === "end") {
+        const g = segs.get(d.id); if (g) { g.done = true; scheduleTypeLoop(); }
+        setLive(false);
+      }
+    };
+    const handleBlock = (block) => {
+      if (!isCurrent()) return;
+      let eventType = "message";
+      const dataLines = [];
+      for (const rawLine of block.split(/\r?\n/)) {
+        if (!rawLine || rawLine.startsWith(":")) continue;
+        const colon = rawLine.indexOf(":");
+        const field = colon === -1 ? rawLine : rawLine.slice(0, colon);
+        let value = colon === -1 ? "" : rawLine.slice(colon + 1);
+        if (value.startsWith(" ")) value = value.slice(1);
+        if (field === "event") eventType = value;
+        else if (field === "data") dataLines.push(value);
+      }
+      if (!dataLines.length) return;
+      dispatch(eventType, dataLines.join("\n"));
+    };
+    let res;
+    try {
+      res = await apiFetch("/api/stream", {
+        headers: { Accept: "text/event-stream" },
+        signal: controller.signal,
+        cache: "no-store",
+      });
+    } catch {
+      if (controller.signal.aborted || !isCurrent()) return;
+      failAndSchedule();
+      return;
+    }
+    if (controller.signal.aborted || !isCurrent()) return;
+    if (res.status === 401 || res.status === 403) {
+      try { controller.abort(); } catch { /* ignore */ }
+      failAndSchedule();
+      return;
+    }
+    if (!res.ok || !res.body) {
+      try { controller.abort(); } catch { /* ignore */ }
+      failAndSchedule();
+      return;
+    }
+    streamFailures = 0;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8", { stream: true });
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (controller.signal.aborted || !isCurrent()) return;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop();
+        for (const block of parts) handleBlock(block);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleBlock(buffer);
+    } catch {
+      if (controller.signal.aborted || !isCurrent()) return;
+    }
+    if (!controller.signal.aborted && isCurrent()) failAndSchedule();
   }
 
   function renderPosition(s) {
@@ -1154,6 +1396,9 @@
 
   /* ---------------- 设置页 ---------------- */
   let cfgLoaded = false, CFG = {}, trainTimer = null;
+  function stopTrainPoll() {
+    if (trainTimer) { trainTimer.stop(); trainTimer = null; }
+  }
   function fmtEta(sec) {
     if (sec == null || !isFinite(sec)) return "—";
     const s = Math.max(0, Math.round(sec));
@@ -1173,7 +1418,7 @@
         cycle, page: String(page), polarity: filterPol, status: filterStatus, q: filterQ,
       });
       try {
-        const res = await fetch(`/api/experience-cards?${qs.toString()}`, { cache: "no-store" });
+        const res = await apiFetch(`/api/experience-cards?${qs.toString()}`, { cache: "no-store" });
         const d = await res.json();
         if (!browserBox.isConnected) return;
         const rows = (d.cards || []).map(c => {
@@ -1232,7 +1477,7 @@
           btn.onclick = async () => {
             btn.disabled = true;
             const nextDisabled = btn.dataset.nextDisabled === "1";
-            const r = await fetch(`/api/experience-cards/${encodeURIComponent(btn.dataset.muteCycle)}/${encodeURIComponent(btn.dataset.muteId)}/toggle`, {
+            const r = await apiFetch(`/api/experience-cards/${encodeURIComponent(btn.dataset.muteCycle)}/${encodeURIComponent(btn.dataset.muteId)}/toggle`, {
               method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ disabled: nextDisabled }),
             });
@@ -1245,7 +1490,7 @@
         browserBox.querySelectorAll("[data-del-id]").forEach(btn => {
           btn.onclick = async () => {
             btn.disabled = true;
-            const r = await fetch(`/api/experience-cards/${encodeURIComponent(btn.dataset.delCycle)}/${encodeURIComponent(btn.dataset.delId)}`, { method: "DELETE" });
+            const r = await apiFetch(`/api/experience-cards/${encodeURIComponent(btn.dataset.delCycle)}/${encodeURIComponent(btn.dataset.delId)}`, { method: "DELETE" });
             if (r.ok) { toast(T("toast_deleted")); await load(); await loadCycleList(cycle, activePage); }
             else { toast(T("toast_del_fail")); btn.disabled = false; }
           };
@@ -1257,7 +1502,7 @@
     const load = async () => {
       const id = ++requestId;
       try {
-        const response = await fetch(`/api/experience-cards`, { cache: "no-store" });
+        const response = await apiFetch(`/api/experience-cards`, { cache: "no-store" });
         if (!response.ok) throw new Error("cards_err");
         const data = await response.json();
         if (id !== requestId || !summary.isConnected) return;
@@ -1310,7 +1555,7 @@
       if (!f) return;
       try {
         const text = await f.text();
-        const res = await fetch("/api/experience-cards/import", {
+        const res = await apiFetch("/api/experience-cards/import", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: text,
         });
         const d = await res.json();
@@ -1325,7 +1570,7 @@
       if (!f) return;
       try {
         const text = await f.text();
-        const res = await fetch("/api/experience-cards/diff", {
+        const res = await apiFetch("/api/experience-cards/diff", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: text,
         });
         const d = await res.json();
@@ -1379,23 +1624,28 @@
 
     let lastCardsCount = -1;
     const pollTrain = async () => {
-      if (!$("trainStatusText")) { if (trainTimer) { clearInterval(trainTimer); trainTimer = null; } return; }
+      if (!$("trainStatusText")) { stopTrainPoll(); return true; }
       try {
-        const res = await fetch("/api/train/status", { cache: "no-store" });
+        const res = await apiFetch("/api/train/status", { cache: "no-store" });
+        if (!res.ok) throw new Error("train_status");
         const st = await res.json();
         renderTrain(st);
         if (st.added_cards !== lastCardsCount) {
           lastCardsCount = st.added_cards;
           load();
         }
-        if (!st.running && trainTimer) {
-          clearInterval(trainTimer); trainTimer = null;
+        if (!st.running) {
+          stopTrainPoll();
           load();
         }
-      } catch {}
+        return true;
+      } catch { return false; }
     };
     const ensureTrainPoll = () => {
-      if (!trainTimer) trainTimer = setInterval(pollTrain, 1200);
+      if (!trainTimer) {
+        trainTimer = createPoll(pollTrain, 1200, 60000);
+        trainTimer.start(false);
+      }
     };
     $("startTrain").onclick = async () => {
       const payload = {
@@ -1410,7 +1660,7 @@
         fast_manage: $("trFast").checked,
         evolve: true,
       };
-      const res = await fetch("/api/train/start", {
+      const res = await apiFetch("/api/train/start", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       const d = await res.json();
@@ -1419,7 +1669,7 @@
       ensureTrainPoll();
     };
     $("stopTrain").onclick = async () => {
-      const res = await fetch("/api/train/stop", { method: "POST" });
+      const res = await apiFetch("/api/train/stop", { method: "POST" });
       const d = await res.json();
       if (d.status) renderTrain(d.status);
     };
@@ -1434,6 +1684,7 @@
     const cfg = config || await readView('/api/config');
     if (view !== current || !cfg || !matchesView(cfg)) return;
     CFG = cfg;
+    stopTrainPoll();
     const isBinance = isBinanceSource(CFG.source);
     const isFutures = CFG.source === "binance";
     const isMT5 = CFG.source === "mt5";
@@ -1561,6 +1812,12 @@
           <div>${T("warn_live_html")}</div>
           <input class="txt" id="exConfirmLive" style="width:100%;margin-top:6px" placeholder="${esc(T("ph_confirm_live"))}">
         </div>
+        <div class="set-row"><label for="setApiToken">${T("lbl_api_token_session")}</label>
+          <input class="txt w" id="setApiToken" type="password" autocomplete="off" spellcheck="false"
+                 placeholder="${esc(T("ph_api_token"))}" value="${esc(getApiToken())}"></div>
+        <div class="set-hint">${T("hint_api_token")}</div>
+        <div class="exec-exchanges" id="exExchangesBox">${T("ex_exchanges_loading")}</div>
+        <div class="exec-safety-box" id="exSafetyBox"></div>
         <div class="train-grid" style="margin-top:6px">
           <label>${T("lbl_ex_risk")}<input class="txt" id="exRisk" type="number" min="1" step="1" value="${CFG.exec ? CFG.exec.risk_usdt : 10}"></label>
           <label>${T("lbl_ex_notional")}<input class="txt" id="exMaxNotional" type="number" min="10" step="10" value="${CFG.exec ? CFG.exec.max_notional_usdt : 200}"></label>
@@ -1584,6 +1841,8 @@
         <div class="set-row settings-actions" style="flex-wrap:wrap;gap:6px;margin-top:8px">
           <button type="button" class="icon-btn" id="exTestBtn">${T("btn_ex_test")}</button>
           <button type="button" class="icon-btn" id="exRefreshBtn">${T("btn_ex_refresh")}</button>
+          <button type="button" class="icon-btn" id="exReconcileBtn">${T("btn_ex_reconcile_now")}</button>
+          <button type="button" class="icon-btn exec-ack" id="exAckHaltBtn" hidden>${T("btn_ex_ack_halt")}</button>
           <button type="button" class="icon-btn" id="exSaveBtn" style="margin-left:auto">${T("btn_ex_save")}</button>
         </div>
         <div class="set-hint" id="exMsg" role="status" hidden></div>
@@ -1746,8 +2005,21 @@
       $("exMargin").value = CFG.exec.margin_type || "ISOLATED";
       $("exWorkType").value = CFG.exec.working_type || "CONTRACT_PRICE";
     }
+    const tokenInput = $("setApiToken");
+    if (tokenInput) {
+      tokenInput.value = getApiToken();
+      tokenInput.oninput = () => setApiToken(tokenInput.value);
+      tokenInput.onchange = () => {
+        const changed = setApiToken(tokenInput.value);
+        if (changed || streamTokenUsed !== getApiToken()) {
+          streamFailures = 0;
+          connectStream();
+        }
+      };
+    }
+    const liveConfirmRequired = () => !(CFG.exec && CFG.exec.live_confirm_required === false);
     const updateLiveConfirmVis = () => {
-      const need = $("exMode").value === "live" && (!CFG.exec || CFG.exec.mode !== "live");
+      const need = $("exMode").value === "live" && (!CFG.exec || CFG.exec.mode !== "live") && liveConfirmRequired();
       $("exLiveConfirmWrap").hidden = !need;
     };
     $("exMode").onchange = updateLiveConfirmVis;
@@ -1757,10 +2029,19 @@
       const box = $("exStatusBox");
       if (!box) return;
       try {
-        const res = await fetch(`/api/exec/status?symbol=${encodeURIComponent(CFG.symbol || "BTCUSDT")}`, { cache: "no-store" });
+        const res = await apiFetch(`/api/exec/status?symbol=${encodeURIComponent(CFG.symbol || "BTCUSDT")}`, { cache: "no-store" });
         const d = await res.json();
         if (!box.isConnected) return;
+        updateSafetyBanner(d);
+        renderExecSafetyBox($("exSafetyBox"), d);
         const c = d.config || {};
+        if (CFG.exec && c.live_confirm_required !== undefined) {
+          CFG.exec.live_confirm_required = c.live_confirm_required;
+          updateLiveConfirmVis();
+        }
+        const info = execSafetyInfo(d);
+        const ackBtn = $("exAckHaltBtn");
+        if (ackBtn) ackBtn.hidden = !(info.reconcileHalted || info.safetyHalted);
         const badge = $("execModeBadge");
         if (badge) { badge.textContent = (c.mode || "paper").toUpperCase(); badge.className = `exec-badge ${c.mode || "paper"}`; }
         if (c.mode === "paper") {
@@ -1797,7 +2078,73 @@
         if (box.isConnected) box.innerHTML = `<div class="muted small">${T("ex_read_err")}</div>`;
       }
     };
-    $("exRefreshBtn").onclick = loadExecStatus;
+    const loadExchanges = async () => {
+      const box = $("exExchangesBox");
+      if (!box) return;
+      try {
+        const res = await apiFetch("/api/exec/exchanges", { cache: "no-store" });
+        const d = await res.json();
+        if (!box.isConnected) return;
+        const rows = (d.exchanges || []).map(x => `<div class="ex-item">
+          <span class="ex-name">${esc(x.name || x.id || "")}</span>
+          <span class="ex-wired ${x.execution_wired ? "wired" : "adapter"}">${x.execution_wired ? T("ex_badge_live_wired") : T("ex_badge_adapter_only")}</span>
+        </div>`).join("");
+        box.innerHTML = `<div class="ex-exchanges-hdr">${T("ex_exchanges_hdr")}</div>`
+          + (rows || `<div class="muted small">${T("ex_exchanges_err")}</div>`);
+      } catch {
+        if (box.isConnected) box.innerHTML = `<div class="muted small">${T("ex_exchanges_err")}</div>`;
+      }
+    };
+    const localPositionPayload = () => {
+      const p = S && S.position;
+      return p ? { side: p.side, sl: p.sl, tp1: p.tp1, tp2: p.tp2 } : null;
+    };
+    $("exRefreshBtn").onclick = () => { loadExecStatus(); loadExchanges(); };
+    $("exReconcileBtn").onclick = async () => {
+      const msg = $("exMsg");
+      if (msg) { msg.hidden = false; msg.textContent = T("ex_reconcile_running"); }
+      try {
+        const payload = { symbol: CFG.symbol || "BTCUSDT" };
+        const lp = localPositionPayload();
+        if (lp) payload.local_position = lp;
+        const res = await apiFetch("/api/exec/reconcile", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        });
+        const d = await res.json();
+        if (!res.ok || d.ok === false) {
+          if (msg) msg.textContent = T("ex_reconcile_fail", { err: d.error || d.status || res.status });
+        } else {
+          const statusTxt = reconcileStatusLabel(d.status || d.reconcile_last_status || "ok");
+          if (msg) msg.textContent = T("ex_reconcile_done", { status: statusTxt });
+          toast(T("ex_reconcile_done", { status: statusTxt }));
+        }
+      } catch (e) {
+        if (msg) msg.textContent = T("ex_reconcile_fail", { err: e.message || e });
+      }
+      loadExecStatus();
+    };
+    $("exAckHaltBtn").onclick = async () => {
+      if (!confirm(T("ex_ack_confirm", { sym: CFG.symbol || "BTCUSDT" }))) return;
+      const msg = $("exMsg");
+      if (msg) { msg.hidden = false; msg.textContent = T("ex_ack_running"); }
+      try {
+        const res = await apiFetch("/api/exec/reconcile", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ symbol: CFG.symbol || "BTCUSDT", acknowledge: true }),
+        });
+        const d = await res.json();
+        if (!res.ok || d.ok === false) {
+          if (msg) msg.textContent = T("ex_ack_fail", { err: d.error || d.status || res.status });
+        } else {
+          if (msg) msg.textContent = T("ex_ack_done");
+          toast(T("ex_ack_done"));
+        }
+      } catch (e) {
+        if (msg) msg.textContent = T("ex_ack_fail", { err: e.message || e });
+      }
+      loadExecStatus();
+    };
+    loadExchanges();
     $("exSaveBtn").onclick = async () => {
       const msg = $("exMsg"); msg.hidden = false; msg.textContent = T("msg_saving");
       const payload = {
@@ -1814,7 +2161,7 @@
         live_api_key: $("exLiveKey").value.trim(),
         live_api_secret: $("exLiveSec").value.trim(),
       };
-      const res = await fetch("/api/exec/config", {
+      const res = await apiFetch("/api/exec/config", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       const d = await res.json();
@@ -1834,7 +2181,7 @@
       const msg = $("exMsg"); msg.hidden = false;
       const targetMode = $("exMode").value === "live" ? "live" : "testnet";
       msg.textContent = T("ex_testing", { mode: targetMode.toUpperCase() });
-      const res = await fetch("/api/exec/test", {
+      const res = await apiFetch("/api/exec/test", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: targetMode }),
       });
@@ -1849,7 +2196,7 @@
     $("exKillBtn").onclick = async () => {
       if (!confirm(T("ex_kill_confirm", { sym: CFG.symbol }))) return;
       const msg = $("exMsg"); msg.hidden = false; msg.textContent = T("ex_killing");
-      const res = await fetch("/api/exec/emergency-close", {
+      const res = await apiFetch("/api/exec/emergency-close", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ symbol: CFG.symbol }),
       });
@@ -1889,7 +2236,7 @@
       if (r && r.config) { CFG = r.config; renderBudget(CFG.budget); toast(T("toast_budget_saved")); }
     };
     $("resetBudget").onclick = async () => {
-      const res = await fetch("/api/budget/reset", { method: "POST" });
+      const res = await apiFetch("/api/budget/reset", { method: "POST" });
       const d = await res.json();
       if (d.ok) { CFG.budget = d.budget; renderBudget(d.budget); toast(T("toast_budget_reset")); }
     };
@@ -1939,7 +2286,7 @@
     $("testNotify").onclick = async () => {
       const box = $("notifyTestResult"); box.hidden = false; box.textContent = T("msg_notify_testing");
       try {
-        const res = await fetch("/api/notify/test", {
+        const res = await apiFetch("/api/notify/test", {
           method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
         });
         const d = await res.json();
@@ -2035,7 +2382,7 @@
       btn.disabled = save.disabled = true;
       msg.textContent = T("msg_testing");
       try {
-        const res = await fetch("/api/model/test", {
+        const res = await apiFetch("/api/model/test", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: "{}",
@@ -2101,7 +2448,7 @@
       test.disabled = save.disabled = clear.disabled = true;
       status.textContent = T("msg_feishu_sending");
       try {
-        const response = await fetch("/api/feishu/test", {
+        const response = await apiFetch("/api/feishu/test", {
           method: "POST", headers: { "content-type": "application/json" }, body: "{}",
         });
         const result = await response.json();
@@ -2224,7 +2571,7 @@
     if (mutating) return null;
     const current = view;
     try {
-      const r = await (await fetch("/api/config", { method: "POST", headers: { "content-type": "application/json", ...marketHeaders() }, body: JSON.stringify(body) })).json();
+      const r = await (await apiFetch("/api/config", { method: "POST", headers: { "content-type": "application/json", ...marketHeaders() }, body: JSON.stringify(body) })).json();
       if (current !== view || !matchesView(r.config || {})) return null;
       if (!r.ok) { toast(r.error || T("toast_cfg_fail")); return null; }
       const sep = I18N.getLang() === "zh" ? "、" : ", ";
@@ -2316,11 +2663,36 @@
     if (!S || mutating) return;
     const current = view;
     try {
-      const res = await fetch('/api/toggle', { method: 'POST', headers: marketHeaders() });
+      const res = await apiFetch('/api/toggle', { method: 'POST', headers: marketHeaders() });
       if (!res.ok && view === current) toast(T("toast_toggle_fail"));
       if (view === current) { loadState(); if (activeId) loadMarkets(); }
     } catch { if (view === current) toast(T("err_disconnected")); }
   };
+
+  async function refreshExecSafety() {
+    try {
+      const sym = (S && S.symbol) || (CFG && CFG.symbol) || "BTCUSDT";
+      const res = await apiFetch(`/api/exec/status?symbol=${encodeURIComponent(sym)}`, { cache: "no-store" });
+      if (!res.ok) return false;
+      const d = await res.json();
+      updateSafetyBanner(d);
+      return true;
+    } catch { return false; }
+  }
+  const statePoller = createPoll(loadState, 1000, 60000);
+  const barsPoller = createPoll(loadBars, 2500, 60000);
+  const heatPoller = createPoll(loadHeat, 3000, 60000);
+  const execSafetyPoller = createPoll(refreshExecSafety, 15000, 60000);
+  const allPollers = [statePoller, barsPoller, heatPoller, marketPoller, execSafetyPoller];
+  function teardownPollers() {
+    for (const p of allPollers) p.stop();
+    stopTrainPoll();
+    disconnectStream();
+    streamFailures = 0;
+    view.abort();
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  }
+  window.addEventListener("beforeunload", teardownPollers);
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -2333,12 +2705,12 @@
     if (!ovRaf) ovRaf = requestAnimationFrame(drawOverlay);
     if (!heatRaf) heatRaf = requestAnimationFrame(drawHeat);
     scheduleTypeLoop();
-    loadState(); loadBars(); loadHeat();
-    if (activeId) loadMarkets();
+    if (!streamController) connectStream();
+    for (const p of allPollers) p.poke();
   });
 
-  loadState();
-  setInterval(() => { if (!document.hidden) loadState(); }, 1000);
-  setInterval(() => { if (!document.hidden) loadBars(); }, 2500);
-  setInterval(() => { if (!document.hidden) loadHeat(); }, 3000);
+  statePoller.start(true);
+  barsPoller.start(false);
+  heatPoller.start(false);
+  execSafetyPoller.start(true);
 })();
