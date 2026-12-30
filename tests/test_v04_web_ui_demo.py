@@ -10,6 +10,7 @@ import subprocess
 import pytest
 from fastapi.testclient import TestClient
 
+from sim import mcp_server as MCP
 from web import server as SRV
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -258,3 +259,45 @@ def test_web_ui_demo_end_to_end_http_and_api_token_auth(monkeypatch):
         assert client.get("/static/i18n.js").status_code == 200
     finally:
         SRV.DEMO_MODE, SRV.demo_engine, SRV.manager, SRV.engine = prev
+
+
+def test_demo_exec_status_matches_safety_and_reconcile_schema(monkeypatch):
+    prev = (SRV.DEMO_MODE, SRV.demo_engine, SRV.manager, SRV.engine)
+    try:
+        SRV.enable_demo_mode()
+        monkeypatch.delenv("TRADER_API_TOKEN", raising=False)
+        client = TestClient(SRV.app)
+
+        res = client.get("/api/exec/status")
+        assert res.status_code == 200
+        data = res.json()
+        for key in (
+            "live_confirm_required", "live_armed", "reconcile_halted",
+            "safety_halted", "safety_halt_reason", "pnl_source",
+            "breaker_triggered", "breaker_force_closed", "last_reconcile",
+        ):
+            assert key in data, f"missing demo /api/exec/status field: {key}"
+        assert data["config"]["mode"] == "paper"
+        assert data["live_confirm_required"] is True
+        assert data["live_armed"] is False
+        assert data["reconcile_halted"] is False
+        assert data["safety_halted"] is False
+        assert data["safety_halt_reason"] == ""
+        assert data["pnl_source"] == "paper"
+        assert data["breaker_triggered"] is False
+        assert data["breaker_force_closed"] is False
+        assert data["last_reconcile"] == {
+            "ok": True, "mode": "paper", "status": "skipped", "drifts": [],
+        }
+        assert "live_confirm_phrase" not in res.text
+        assert "ENABLE_LIVE_TRADING" not in res.text
+    finally:
+        SRV.DEMO_MODE, SRV.demo_engine, SRV.manager, SRV.engine = prev
+
+
+def test_version_parity_pyproject_matches_mcp_server_info():
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    project_block = pyproject.split("[project]", 1)[1]
+    match = re.search(r'^version\s*=\s*"([^"]+)"', project_block, re.M)
+    assert match, "project version not found in pyproject.toml"
+    assert match.group(1) == MCP.SERVER_INFO["version"] == "0.4.0"

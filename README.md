@@ -13,7 +13,7 @@
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-configure-an-openai-compatible-llm-endpoint)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#binance-futures-testnet-and-live-execution)
 [![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-264%20Passed-2ee6b6)](#running-tests)
+[![Tests](https://img.shields.io/badge/Tests-273%20Passed-2ee6b6)](#running-tests)
 [![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#mcp-server-integration)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
@@ -86,7 +86,7 @@ self-evolving-trader --demo     # or ./start_trader.sh --demo
 - **Counterfactual Action Evaluation (`delta_R`)**: After each episode settles, the engine simulates *"taking the action vs. holding (`hold`)"* to compute net return attribution (`delta_R`) and timing edge (`timing_delta_R`), preventing noisy episode-level PnL from being misattributed to individual steps.
 - **Scale-Free Similarity Retrieval & AI Card Curation**: Retrieves positive and negative experience cards ranked by market regime and scale-free Price Action / environment feature similarity; when either side hits capacity, an LLM curates the most representative cases while archiving pruned cards non-destructively.
 - **Visual Experience Card Lifecycle**: Web UI provides an overall charge bar + five-regime positive/negative dual progress bars, one-click historical backtest training (multi-threaded concurrency + deficit-targeted regime sampling + live dual progress bars), filtering by polarity/status/keyword, single-card **mute/restore** and delete, and **JSON snapshot export/import with version Diff**.
-- **Prompt-Injection Defense, Recency Decay & Per-Bar Retrieval**: Card text is sanitized on save, import, and prompt rendering (control characters, code fences, XML/delimiter boundary tags, and EN/ZH injection directives are neutralized and length-capped). Retrieval applies configurable recency decay (`CARD_DECAY_HALF_LIFE_DAYS`, default 90 days; `<=0` disables), near-duplicate suppression, language preference boost, and per-bar cache invalidation so newly eligible/disabled cards take effect exactly at card boundaries with zero look-ahead.
+- **Prompt-Injection Defense, Recency Decay & Per-Bar Retrieval**: Card text is sanitized on save, import, and prompt rendering (control characters, code fences, XML/delimiter boundary tags, and EN/ZH injection directives are neutralized and length-capped). Retrieval applies configurable recency decay (`CARD_DECAY_HALF_LIFE_DAYS`, default 90 days; `<=0` disables), near-duplicate suppression within a configurable time window (`CARD_DEDUP_MIN_HOURS`, default 24 hours; `<=0` disables), language preference boost, and per-bar cache invalidation so newly eligible/disabled cards take effect exactly at card boundaries with zero look-ahead.
 
 ### 3. Cost Control & Prompt Prefix Caching
 - **Cache-Friendly Prompt Layout**: Strictly ordered from static to dynamic (`system` → `Experience Cards` → `Higher-Timeframe H1` → `Live Position / ATR / Latest Bars`) to maximize LLM Prompt Caching hit rates.
@@ -332,7 +332,7 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   ├── seed/                # Chinese Al Brooks Price Action & 5-regime reference guides (8 seed files)
 │   ├── packs/               # Pluggable Strategy Packs (ict-smc, wyckoff, chanlun + contributor guide)
 │   └── cards/               # Evolved Experience Cards (per-regime JSONL, shared across EN/ZH, gitignored)
-├── tests/                   # Unit test suite (264 tests)
+├── tests/                   # Unit test suite (273 tests)
 ├── Dockerfile               # Container build definition
 └── docker-compose.yml       # One-command Docker Compose orchestration
 ```

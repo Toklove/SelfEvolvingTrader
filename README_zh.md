@@ -13,7 +13,7 @@
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-配置-openai-兼容模型接口)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#币安合约测试网与实盘执行)
 [![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-264%20Passed-2ee6b6)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-273%20Passed-2ee6b6)](#运行测试)
 [![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#流派知识包mcp-server-与多交易所适配)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
@@ -79,7 +79,7 @@ self-evolving-trader --demo     # 或 ./start_trader.sh --demo
 - **反事实动作评估（`delta_R`）**：每局结束后自动模拟“执行该动作 vs 保持不动（`hold`）”的净收益差 `delta_R` 与时机差 `timing_delta_R`，避免把整局盈亏粗暴归因给单步决策。
 - **环境相似度检索与 AI 自动压缩**：按市场周期与客观环境特征相似度检索正/负向案例；单侧积累满阈值时由 AI 自动精选最具代表性的案例保留，淘汰卡归档不删。
 - **可视化经验卡闭环管理**：Web 端提供总充能进度条 + 五周期正/负向双进度条、一键历史回测训练（多线程并发 + 按缺口定向补齐短板 + 实时双进度条）、按正负向/状态/关键词筛选、单卡**屏蔽/恢复**与删除、**JSON 快照导出/导入与版本差异对比（Diff）**。
-- **防提示词注入、时间衰减与逐根检索**：经验卡文本在入库、导入与渲染进提示词前都会安全清洗（去除控制符、代码围栏、XML/分隔符边界标签，并中和中英文指令式注入，同时限制字段长度）。检索会应用可配置时间衰减（`CARD_DECAY_HALF_LIFE_DAYS`，默认 90 天，`<=0` 关闭）、近似重复抑制、语言偏好加权，以及按卡片边界逐根失效的缓存（新卡生效/屏蔽卡移除均严格无未来函数）。
+- **防提示词注入、时间衰减与逐根检索**：经验卡文本在入库、导入与渲染进提示词前都会安全清洗（去除控制符、代码围栏、XML/分隔符边界标签，并中和中英文指令式注入，同时限制字段长度）。检索会应用可配置时间衰减（`CARD_DECAY_HALF_LIFE_DAYS`，默认 90 天，`<=0` 关闭）、可配置时间窗口内的近似重复抑制（`CARD_DEDUP_MIN_HOURS`，默认 24 小时，`<=0` 关闭）、语言偏好加权，以及按卡片边界逐根失效的缓存（新卡生效/屏蔽卡移除均严格无未来函数）。
 
 ### 3. 成本控制与前缀缓存优化
 - **高命中率前缀缓存布局**：Prompt 严格按“静在前、动在后”组织（`system` → `经验卡` → `大周期 H1` → `动态持仓/ATR/最新 K 线`），最大化大模型的 Prompt Caching 命中率。
@@ -324,7 +324,7 @@ docker compose up -d --build
 │   ├── seed/                # 中文版 Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
 │   ├── packs/               # 可插拔流派知识包（ict-smc / wyckoff / chanlun + 贡献指南）
 │   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，中英互通，默认 gitignore）
-├── tests/                   # 单元测试套件（264 tests）
+├── tests/                   # 单元测试套件（273 tests）
 ├── Dockerfile               # 容器构建文件
 └── docker-compose.yml       # Docker Compose 一键编排
 ```
