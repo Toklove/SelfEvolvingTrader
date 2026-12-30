@@ -383,6 +383,7 @@ class DemoEngine:
                     "max_daily_loss_usdt": 45, "margin_type": "ISOLATED", "working_type": "CONTRACT_PRICE",
                     "testnet_configured": False, "testnet_key_mask": "", "live_configured": False, "live_key_mask": "",
                     "daily_realized_pnl_usdt": 0.0, "daily_loss_tripped": False,
+                    "live_confirm_required": True, "live_armed": False,
                 },
                 "model": {
                     "base": "https://api.openai.com/v1", "model": "demo-offline-simulator",
@@ -496,10 +497,28 @@ class DemoEngine:
     def exec_status(self) -> dict[str, Any]:
         return {
             "config": self.get_config()["exec"],
+            "account": None,
+            "position": None,
+            "open_orders": [],
+            "error": "",
             "logs": [
                 {"time": time.strftime("%H:%M:%S"), "ok": True, "action": "DEMO",
                  "detail": "Offline Demo Mode active — paper simulation only, no exchange requests."},
             ],
+            "live_confirm_required": True,
+            "live_armed": False,
+            "reconcile_halted": False,
+            "reconcile_halt_reason": "",
+            "reconcile_last_status": "skipped",
+            "reconcile_last_ts": 0,
+            "reconcile_last_drifts": [],
+            "safety_halted": False,
+            "safety_halt_reason": "",
+            "pnl_source": "paper",
+            "breaker_triggered": False,
+            "breaker_force_closed": False,
+            "daily_loss_tripped": False,
+            "last_reconcile": {"ok": True, "mode": "paper", "status": "skipped", "drifts": []},
         }
 
     def stream_events(self):
