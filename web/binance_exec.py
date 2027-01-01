@@ -416,7 +416,7 @@ class BinanceFuturesClient:
 
 
 class ExecutionBridge:
-    """将 LiveEngine 的信号安全同步到币安测试网或实盘 U 本位合约。"""
+    """将 LiveEngine 的信号安全同步到 Binance / OKX / Bybit 永续合约的统一执行桥。"""
 
     def __init__(self, cfg_path: Path | None = None, audit_path: Path | None = None):
         self._cfg_path = cfg_path or EXEC_CFG_FILE
@@ -424,7 +424,7 @@ class ExecutionBridge:
         self._lock = threading.RLock()
         # 订单变更临界区互斥锁：与短配置/状态锁 self._lock 分离，串行化全部交易所下单/撤单/对账/熔断操作
         self._exec_lock = threading.RLock()
-        self._clients: dict[str, BinanceFuturesClient] = {}
+        self._clients: dict[str, object] = {}
         self._recent_logs: deque[dict] = deque(maxlen=40)
         self._seq = 0
         self._cfg = self._load_cfg()
@@ -432,13 +432,28 @@ class ExecutionBridge:
 
     def _default_cfg(self) -> dict:
         return {
+            "exchange": "binance",  # binance | okx | bybit
             "mode": "paper",  # paper | testnet | live
             "testnet_api_key": os.environ.get("BINANCE_TESTNET_API_KEY", "").strip(),
             "testnet_api_secret": os.environ.get("BINANCE_TESTNET_API_SECRET", "").strip(),
             "live_api_key": os.environ.get("BINANCE_LIVE_API_KEY", "").strip(),
             "live_api_secret": os.environ.get("BINANCE_LIVE_API_SECRET", "").strip(),
+            "okx_testnet_api_key": os.environ.get("OKX_TESTNET_API_KEY", "").strip(),
+            "okx_testnet_api_secret": os.environ.get("OKX_TESTNET_API_SECRET", "").strip(),
+            "okx_testnet_passphrase": os.environ.get("OKX_TESTNET_PASSPHRASE", "").strip(),
+            "okx_live_api_key": os.environ.get("OKX_LIVE_API_KEY", "").strip(),
+            "okx_live_api_secret": os.environ.get("OKX_LIVE_API_SECRET", "").strip(),
+            "okx_live_passphrase": os.environ.get("OKX_LIVE_PASSPHRASE", "").strip(),
+            "bybit_testnet_api_key": os.environ.get("BYBIT_TESTNET_API_KEY", "").strip(),
+            "bybit_testnet_api_secret": os.environ.get("BYBIT_TESTNET_API_SECRET", "").strip(),
+            "bybit_live_api_key": os.environ.get("BYBIT_LIVE_API_KEY", "").strip(),
+            "bybit_live_api_secret": os.environ.get("BYBIT_LIVE_API_SECRET", "").strip(),
             "testnet_base": os.environ.get("BINANCE_TESTNET_FAPI_BASE", TESTNET_BASE).strip().rstrip("/"),
             "live_base": os.environ.get("BINANCE_LIVE_FAPI_BASE", LIVE_BASE).strip().rstrip("/"),
+            "okx_testnet_base": os.environ.get("OKX_TESTNET_BASE", "").strip().rstrip("/"),
+            "okx_live_base": os.environ.get("OKX_LIVE_BASE", "").strip().rstrip("/"),
+            "bybit_testnet_base": os.environ.get("BYBIT_TESTNET_BASE", "https://api-testnet.bybit.com").strip().rstrip("/"),
+            "bybit_live_base": os.environ.get("BYBIT_LIVE_BASE", "https://api.bybit.com").strip().rstrip("/"),
             "risk_usdt": 10.0,            # 每单按止损距离最大允许亏损（USDT）
             "max_notional_usdt": 200.0,   # 单笔最大名义仓位上限（USDT）
             "leverage": 3,                # 默认低杠杆 3x（上限 20x）
@@ -470,6 +485,32 @@ class ExecutionBridge:
             "local_positions": {},
         }
 
+    # ------------------------------------------------------------------
+    # Config / credentials
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _creds_for(cfg: dict, exchange: str, phase: str) -> tuple[str, str, str]:
+        if exchange == "binance":
+            key = str(cfg.get(f"{phase}_api_key") or cfg.get(f"binance_{phase}_api_key") or "").strip()
+            secret = str(cfg.get(f"{phase}_api_secret") or cfg.get(f"binance_{phase}_api_secret") or "").strip()
+            return key, secret, ""
+        key = str(cfg.get(f"{exchange}_{phase}_api_key") or "").strip()
+        secret = str(cfg.get(f"{exchange}_{phase}_api_secret") or "").strip()
+        passphrase = str(cfg.get(f"{exchange}_{phase}_passphrase") or "").strip()
+        return key, secret, passphrase
+
+    @staticmethod
+    def _creds_ready(exchange: str, credits: tuple[str, str, str]) -> bool:
+        key, secret, passphrase = credits
+        if exchange == "okx":
+            return bool(key and secret and passphrase)
+        return bool(key and secret)
+
+    def _exchange(self) -> str:
+        with self._lock:
+            ex = str(self._cfg.get("exchange") or "binance").strip().lower()
+        return ex if ex in ("binance", "okx", "bybit") else "binance"
+
     def _load_cfg(self) -> dict:
         cfg = self._default_cfg()
         try:
@@ -478,6 +519,10 @@ class ExecutionBridge:
                 cfg.update(raw)
         except (FileNotFoundError, OSError, json.JSONDecodeError):
             pass
+        if str(cfg.get("exchange") or "").strip().lower() not in ("binance", "okx", "bybit"):
+            cfg["exchange"] = "binance"
+        else:
+            cfg["exchange"] = str(cfg["exchange"]).strip().lower()
         if cfg.get("mode") not in ("paper", "testnet", "live"):
             cfg["mode"] = "paper"
         if cfg.get("daily_loss_date") != _today_utc():
@@ -512,6 +557,7 @@ class ExecutionBridge:
             "ts": int(time.time()),
             "time": dt.datetime.now(dt.timezone.utc).strftime("%H:%M:%S UTC"),
             "mode": self._cfg.get("mode", "paper"),
+            "exchange": self._cfg.get("exchange", "binance"),
             "symbol": symbol,
             "action": action,
             "ok": ok,
@@ -553,35 +599,74 @@ class ExecutionBridge:
         self._cfg["daily_effective_pnl_usdt"] = effective
         return effective <= -lim
 
-    def _client_for(self, mode: str) -> BinanceFuturesClient:
+    def _venue_creds(self, exchange: str, phase: str) -> tuple[str, str, str]:
+        with self._lock:
+            return self._creds_for(self._cfg, exchange, phase)
+
+    def _as_venue(self, cli):
+        """Wrap a raw BinanceFuturesClient into the compact adapter interface."""
+        if cli is None:
+            return None
+        if isinstance(cli, BinanceFuturesClient):
+            from web.exchanges.adapters import BinanceAdapter
+            mode = self._cfg.get("mode", "testnet")
+            if mode not in ("testnet", "live"):
+                mode = "testnet"
+            return BinanceAdapter(mode=mode, inner=cli)
+        return cli
+
+    def _client_for(self, mode: str):
         if mode not in ("testnet", "live"):
             raise ExecutionError("paper 模式不连接实盘交易接口")
         with self._lock:
             if mode in self._clients:
-                return self._clients[mode]
-            base = self._cfg["testnet_base"] if mode == "testnet" else self._cfg["live_base"]
-            key = self._cfg["testnet_api_key"] if mode == "testnet" else self._cfg["live_api_key"]
-            sec = self._cfg["testnet_api_secret"] if mode == "testnet" else self._cfg["live_api_secret"]
-            cli = BinanceFuturesClient(base_url=base, api_key=key, api_secret=sec)
-            self._clients[mode] = cli
-            return cli
+                return self._as_venue(self._clients[mode])
+            exchange = str(self._cfg.get("exchange") or "binance").strip().lower()
+            key, sec, pp = self._creds_for(self._cfg, exchange, mode)
+            if exchange == "binance":
+                base = self._cfg["testnet_base"] if mode == "testnet" else self._cfg["live_base"]
+                cli = BinanceFuturesClient(base_url=base, api_key=key, api_secret=sec)
+                self._clients[mode] = cli
+                return self._as_venue(cli)
+            if exchange == "okx":
+                from web.exchanges.adapters import OKXPerpAdapter
+                base = self._cfg.get(f"okx_{mode}_base") or None
+                cli = OKXPerpAdapter(mode=mode, api_key=key, api_secret=sec,
+                                     passphrase=pp, base_url=base)
+                self._clients[mode] = cli
+                return cli
+            if exchange == "bybit":
+                from web.exchanges.adapters import BybitLinearAdapter
+                base_key = f"bybit_{mode}_base"
+                base = self._cfg.get(base_key) or None
+                cli = BybitLinearAdapter(mode=mode, api_key=key, api_secret=sec, base_url=base)
+                self._clients[mode] = cli
+                return cli
+            raise ExecutionError(f"不支持的交易所：{exchange}")
 
     def _invalidate_clients(self):
         with self._lock:
             for c in self._clients.values():
-                c.close()
+                try:
+                    c.close()
+                except Exception:
+                    pass
             self._clients.clear()
 
     def get_config(self) -> dict:
         with self._lock:
             self._reset_day_if_needed()
             c = self._cfg
-            return {
+            exchange = str(c.get("exchange") or "binance").strip().lower()
+            active_tn = self._creds_for(c, exchange, "testnet")
+            active_live = self._creds_for(c, exchange, "live")
+            out = {
+                "exchange": exchange,
                 "mode": c["mode"],
-                "testnet_configured": bool(c["testnet_api_key"] and c["testnet_api_secret"]),
-                "testnet_key_mask": _mask(c["testnet_api_key"]),
-                "live_configured": bool(c["live_api_key"] and c["live_api_secret"]),
-                "live_key_mask": _mask(c["live_api_key"]),
+                "testnet_configured": self._creds_ready(exchange, active_tn),
+                "testnet_key_mask": _mask(active_tn[0]),
+                "live_configured": self._creds_ready(exchange, active_live),
+                "live_key_mask": _mask(active_live[0]),
                 "risk_usdt": float(c["risk_usdt"]),
                 "max_notional_usdt": float(c["max_notional_usdt"]),
                 "leverage": int(c["leverage"]),
@@ -612,6 +697,16 @@ class ExecutionBridge:
                 "live_confirm_required": True,
                 "live_armed": c["mode"] == "live",
             }
+            for venue in ("binance", "okx", "bybit"):
+                for phase in ("testnet", "live"):
+                    credits = self._creds_for(c, venue, phase)
+                    ready = self._creds_ready(venue, credits)
+                    out[f"{venue}_{phase}_configured"] = ready
+                    out[f"{venue}_{phase}_key_mask"] = _mask(credits[0])
+                    out[f"{venue}_{phase}_api_key_mask"] = _mask(credits[0])
+                    if venue == "okx":
+                        out[f"{venue}_{phase}_passphrase_configured"] = bool(credits[2])
+            return out
 
     def set_config(self, body: dict) -> dict:
         with self._exec_lock:
@@ -622,25 +717,53 @@ class ExecutionBridge:
             return {"ok": False, "error": "交易执行配置格式错误"}
         with self._lock:
             c = dict(self._cfg)
+            prev_mode = str(self._cfg.get("mode") or "paper")
+            prev_exchange = str(self._cfg.get("exchange") or "binance").strip().lower()
             keys_changed = False
-            if "testnet_api_key" in body and str(body["testnet_api_key"]).strip():
-                c["testnet_api_key"] = str(body["testnet_api_key"]).strip()
-                keys_changed = True
-            if "testnet_api_secret" in body and str(body["testnet_api_secret"]).strip():
-                c["testnet_api_secret"] = str(body["testnet_api_secret"]).strip()
-                keys_changed = True
-            if "live_api_key" in body and str(body["live_api_key"]).strip():
-                c["live_api_key"] = str(body["live_api_key"]).strip()
-                keys_changed = True
-            if "live_api_secret" in body and str(body["live_api_secret"]).strip():
-                c["live_api_secret"] = str(body["live_api_secret"]).strip()
-                keys_changed = True
-            if body.get("clear_testnet_keys"):
+            exchange_changed = False
+
+            for key in ("testnet_api_key", "testnet_api_secret",
+                        "live_api_key", "live_api_secret"):
+                if key in body and str(body[key]).strip():
+                    c[key] = str(body[key]).strip()
+                    keys_changed = True
+            for alias in ("binance_testnet_api_key", "binance_testnet_api_secret",
+                          "binance_live_api_key", "binance_live_api_secret"):
+                if alias in body and str(body[alias]).strip():
+                    c[alias[len("binance_"):]] = str(body[alias]).strip()
+                    keys_changed = True
+            if body.get("clear_testnet_keys") or body.get("clear_binance_testnet_keys"):
                 c["testnet_api_key"] = c["testnet_api_secret"] = ""
                 keys_changed = True
-            if body.get("clear_live_keys"):
+            if body.get("clear_live_keys") or body.get("clear_binance_live_keys"):
                 c["live_api_key"] = c["live_api_secret"] = ""
                 keys_changed = True
+            for venue in ("okx", "bybit"):
+                for phase in ("testnet", "live"):
+                    for suffix in ("api_key", "api_secret", "passphrase"):
+                        field = f"{venue}_{phase}_{suffix}"
+                        if field in body and str(body[field]).strip():
+                            c[field] = str(body[field]).strip()
+                            keys_changed = True
+                    if venue == "okx":
+                        alt_pp = f"okx_{phase}_api_passphrase"
+                        if alt_pp in body and str(body[alt_pp]).strip():
+                            c[f"okx_{phase}_passphrase"] = str(body[alt_pp]).strip()
+                            keys_changed = True
+                    if body.get(f"clear_{venue}_{phase}_keys"):
+                        c[f"{venue}_{phase}_api_key"] = ""
+                        c[f"{venue}_{phase}_api_secret"] = ""
+                        if venue == "okx":
+                            c[f"{venue}_{phase}_passphrase"] = ""
+                        keys_changed = True
+
+            if "exchange" in body:
+                target_ex = str(body["exchange"]).strip().lower()
+                if target_ex not in ("binance", "okx", "bybit"):
+                    return {"ok": False, "error": "交易所仅支持 binance / okx / bybit"}
+                if target_ex != prev_exchange:
+                    c["exchange"] = target_ex
+                    exchange_changed = True
 
             try:
                 if "risk_usdt" in body:
@@ -678,27 +801,54 @@ class ExecutionBridge:
                     return {"ok": False, "error": "触发价类型仅支持 CONTRACT_PRICE 或 MARK_PRICE"}
                 c["working_type"] = wt
 
+            target_ex = str(c.get("exchange") or "binance").strip().lower()
             if "mode" in body:
                 target_mode = str(body["mode"]).strip().lower()
                 if target_mode not in ("paper", "testnet", "live"):
                     return {"ok": False, "error": "交易模式仅支持 paper / testnet / live"}
-                if target_mode == "testnet" and not (c["testnet_api_key"] and c["testnet_api_secret"]):
-                    return {"ok": False, "error": "请先填写币安测试网 API Key 与 Secret"}
+                if target_mode == "testnet":
+                    if not self._creds_ready(target_ex, self._creds_for(c, target_ex, "testnet")):
+                        label = target_ex.upper()
+                        extra = " 与 Passphrase" if target_ex == "okx" else ""
+                        return {"ok": False, "error": f"请先填写 {label} 测试网 API Key 与 Secret{extra}"}
                 if target_mode == "live":
-                    if not (c["live_api_key"] and c["live_api_secret"]):
-                        return {"ok": False, "error": "请先填写币安实盘 API Key 与 Secret"}
-                    if self._cfg.get("mode") != "live" and str(body.get("confirm_live") or "").strip() != LIVE_CONFIRM_PHRASE:
+                    if not self._creds_ready(target_ex, self._creds_for(c, target_ex, "live")):
+                        label = target_ex.upper()
+                        extra = " 与 Passphrase" if target_ex == "okx" else ""
+                        return {"ok": False, "error": f"请先填写 {label} 实盘 API Key 与 Secret{extra}"}
+                    if (prev_mode != "live" or exchange_changed) and str(body.get("confirm_live") or "").strip() != LIVE_CONFIRM_PHRASE:
                         return {
                             "ok": False,
                             "error": "切换至真实资金实盘必须提供正确的确认口令（缺失或无效）",
                         }
                 c["mode"] = target_mode
+            else:
+                current_mode = str(c.get("mode") or "paper")
+                if exchange_changed and current_mode == "testnet":
+                    if not self._creds_ready(target_ex, self._creds_for(c, target_ex, "testnet")):
+                        label = target_ex.upper()
+                        extra = " 与 Passphrase" if target_ex == "okx" else ""
+                        return {"ok": False, "error": f"请先填写 {label} 测试网 API Key 与 Secret{extra}"}
+                if exchange_changed and current_mode == "live":
+                    if not self._creds_ready(target_ex, self._creds_for(c, target_ex, "live")):
+                        label = target_ex.upper()
+                        extra = " 与 Passphrase" if target_ex == "okx" else ""
+                        return {"ok": False, "error": f"请先填写 {label} 实盘 API Key 与 Secret{extra}"}
+                    if str(body.get("confirm_live") or "").strip() != LIVE_CONFIRM_PHRASE:
+                        return {
+                            "ok": False,
+                            "error": "切换至真实资金实盘必须提供正确的确认口令（缺失或无效）",
+                        }
 
             self._cfg = c
             self._save_cfg()
-            if keys_changed:
+            if keys_changed or exchange_changed:
                 self._invalidate_clients()
-            self._audit("config", "-", ok=True, detail=f"mode={c['mode']} risk={c['risk_usdt']}U lev={c['leverage']}x")
+            self._audit(
+                "config", "-", ok=True,
+                detail=(f"exchange={c.get('exchange')} mode={c['mode']} "
+                        f"risk={c['risk_usdt']}U lev={c['leverage']}x"),
+            )
         return {"ok": True, "config": self.get_config()}
 
     def test_connection(self, mode: str | None = None) -> dict:
@@ -708,7 +858,7 @@ class ExecutionBridge:
         started = time.monotonic()
         try:
             cli = self._client_for(target)
-            offset = cli.sync_time()
+            offset = cli.sync_time() if hasattr(cli, "sync_time") else 0
             acct = cli.get_account_summary()
             ms = int((time.monotonic() - started) * 1000)
             self._audit("test", "-", ok=True, detail=f"{target} balance={acct['total_wallet_balance']:.2f}U")
@@ -717,6 +867,82 @@ class ExecutionBridge:
             ms = int((time.monotonic() - started) * 1000)
             self._audit("test", "-", ok=False, detail=str(exc))
             return {"ok": False, "mode": target, "latency_ms": ms, "error": str(exc)}
+
+    @staticmethod
+    def _pos_abs_qty(pos) -> float:
+        if isinstance(pos, dict):
+            if pos.get("abs_qty") not in (None, ""):
+                try:
+                    return abs(float(pos.get("abs_qty") or 0.0))
+                except (TypeError, ValueError):
+                    pass
+            try:
+                return abs(float(pos.get("position_amt") or 0.0))
+            except (TypeError, ValueError):
+                return 0.0
+        return abs(float(getattr(pos, "qty", 0.0) or 0.0))
+
+    @staticmethod
+    def _pos_side(pos) -> str:
+        if isinstance(pos, dict):
+            side = str(pos.get("side") or "").lower()
+            if side in ("buy", "sell"):
+                return side
+            try:
+                amt = float(pos.get("position_amt") or 0.0)
+            except (TypeError, ValueError):
+                amt = 0.0
+            return "buy" if amt > 0 else ("sell" if amt < 0 else "")
+        side = str(getattr(pos, "side", "") or "").lower()
+        return side if side in ("buy", "sell") else ""
+
+    @staticmethod
+    def _pos_signed_qty(pos) -> float:
+        side = ExecutionBridge._pos_side(pos)
+        qty = ExecutionBridge._pos_abs_qty(pos)
+        if isinstance(pos, dict) and pos.get("position_amt") not in (None, ""):
+            try:
+                return float(pos.get("position_amt") or 0.0)
+            except (TypeError, ValueError):
+                pass
+        if side == "buy":
+            return qty
+        if side == "sell":
+            return -qty
+        return 0.0
+
+    @staticmethod
+    def _pos_unrealized(pos) -> float:
+        if isinstance(pos, dict):
+            for key in ("unrealized_pnl", "unRealizedProfit", "unrealisedPnl"):
+                if pos.get(key) not in (None, ""):
+                    try:
+                        return float(pos.get(key) or 0.0)
+                    except (TypeError, ValueError):
+                        return 0.0
+            return 0.0
+        return float(getattr(pos, "unrealized_pnl", 0.0) or 0.0)
+
+    @classmethod
+    def _pos_payload(cls, pos, symbol: str) -> dict:
+        side = cls._pos_side(pos) or "flat"
+        abs_qty = cls._pos_abs_qty(pos)
+        if abs_qty <= 0:
+            side = "flat"
+        sym = (pos.get("symbol") if isinstance(pos, dict) else getattr(pos, "symbol", None)) or symbol.upper()
+        entry = (pos.get("entry_price") if isinstance(pos, dict)
+                 else getattr(pos, "entry_price", 0.0)) or 0.0
+        mark = (pos.get("mark_price") if isinstance(pos, dict)
+                else getattr(pos, "mark_price", 0.0)) or 0.0
+        return {
+            "symbol": str(sym),
+            "position_amt": cls._pos_signed_qty(pos),
+            "side": side,
+            "abs_qty": abs_qty,
+            "entry_price": float(entry or 0.0),
+            "mark_price": float(mark or 0.0),
+            "unrealized_pnl": cls._pos_unrealized(pos),
+        }
 
     def status(self, symbol: str = "BTCUSDT") -> dict:
         cfg = self.get_config()
@@ -754,7 +980,7 @@ class ExecutionBridge:
             cli = self._client_for(mode)
             out["account"] = cli.get_account_summary()
             if symbol:
-                out["position"] = cli.get_position(symbol)
+                out["position"] = self._pos_payload(cli.get_position(symbol), symbol)
                 out["open_orders"] = [
                     {
                         "orderId": o.get("orderId"),
@@ -768,6 +994,7 @@ class ExecutionBridge:
                         "reduceOnly": o.get("reduceOnly"),
                         "closePosition": o.get("closePosition"),
                         "status": o.get("status"),
+                        "stop_loss": bool(o.get("stop_loss")),
                     }
                     for o in cli.get_open_orders(symbol)
                 ]
@@ -775,9 +1002,10 @@ class ExecutionBridge:
             out["error"] = str(exc)
         return out
 
-    def compute_order_qty(self, cli: BinanceFuturesClient, symbol: str,
+    def compute_order_qty(self, cli, symbol: str,
                           entry: float, sl: float) -> tuple[Decimal, str]:
         """固定风险 + 最大名义仓位双护栏算仓位，按交易所 stepSize 向下取整。"""
+        cli = self._as_venue(cli)
         risk_dist = abs(float(entry) - float(sl))
         if risk_dist <= 0 or entry <= 0:
             raise ExecutionError("入场价与止损价距离无效，无法计算仓位")
@@ -798,22 +1026,25 @@ class ExecutionBridge:
             )
         return qty_dec, qty_str
 
-    def _cancel_managed(self, cli: BinanceFuturesClient, symbol: str, prefixes: tuple[str, ...]) -> int:
+    def _cancel_managed(self, cli, symbol: str, prefixes: tuple[str, ...]) -> int:
+        from web.exchanges.base import client_id_matches
+        cli = self._as_venue(cli)
         cancelled = 0
         for o in cli.get_open_orders(symbol):
-            cid = str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
-            if any(cid.startswith(p) for p in prefixes):
-                try:
-                    if o.get("isAlgo") or o.get("algoId") is not None:
-                        cli.cancel_algo_order(
-                            algo_id=o.get("algoId") if o.get("algoId") is not None else o.get("orderId"),
-                            client_algo_id=cid or None,
-                        )
-                    else:
-                        cli.cancel_order(symbol, order_id=o["orderId"])
-                    cancelled += 1
-                except ExecutionError:
-                    pass
+            cid = str(o.get("clientOrderId") or o.get("clientAlgoId")
+                      or o.get("algoClOrdId") or o.get("orderLinkId") or "")
+            if not client_id_matches(cid, prefixes):
+                continue
+            try:
+                is_algo = bool(o.get("isAlgo") or o.get("algoId") is not None
+                               or o.get("orderFilter") in ("StopOrder", "tpslOrder"))
+                cli.cancel_order(
+                    symbol, order_id=o.get("orderId"), client_order_id=cid or None,
+                    is_algo=is_algo, order_filter=o.get("orderFilter"),
+                )
+                cancelled += 1
+            except Exception:
+                pass
         return cancelled
 
     def _tag(self, kind: str) -> str:
@@ -845,52 +1076,52 @@ class ExecutionBridge:
             delay = default_delay
         return max(1, attempts), max(0.0, delay)
 
-    def _query_order_by_cid(self, cli: BinanceFuturesClient, symbol: str,
-                            client_order_id: str, *, is_algo: bool = False) -> dict | None:
+    def _query_order_by_cid(self, cli, symbol: str, client_order_id: str, *,
+                            is_algo: bool = False):
         if not client_order_id:
             return None
-        lookups = []
-        if is_algo:
-            lookups = [
-                lambda: cli.query_algo_order(client_algo_id=client_order_id),
-                lambda: cli.query_order(symbol, client_order_id=client_order_id),
-            ]
-        else:
-            lookups = [
-                lambda: cli.query_order(symbol, client_order_id=client_order_id),
-                lambda: cli.query_algo_order(client_algo_id=client_order_id),
-            ]
-        for lookup in lookups:
-            try:
-                res = lookup()
-            except Exception as exc:
-                _LOG.warning("按 clientOrderId 查询订单失败 (%s %s): %s", symbol, client_order_id, exc)
-                continue
-            if not isinstance(res, dict):
-                continue
-            if res.get("orderId") is not None or res.get("algoId") is not None:
-                return res
-            if str(res.get("status") or res.get("algoStatus") or "").upper() in (
-                "NEW", "PARTIALLY_FILLED", "FILLED", "WORKING", "CANCELED", "EXPIRED",
-            ):
-                return res
-        return None
+        cli = self._as_venue(cli)
+        try:
+            return cli.get_order(symbol, client_order_id)
+        except Exception as exc:
+            _LOG.warning("按 clientOrderId 查询订单失败 (%s %s): %s", symbol, client_order_id, exc)
+            return None
 
-    def _place_order_with_retry(self, cli: BinanceFuturesClient, params: dict, *,
-                                label: str, symbol: str) -> dict:
-        """带退避重试的挂单；重试复用同一个 newClientOrderId 保持幂等。"""
+    def _place_order_with_retry(self, cli, *, symbol: str, side: str, order_type: str,
+                                qty: float, price: float | None = None,
+                                reduce_only: bool = False,
+                                client_order_id: str | None = None,
+                                stop_price: float | None = None,
+                                close_position: bool = False,
+                                label: str = "ORDER",
+                                working_type: str | None = None):
+        """带退避重试的挂单；重试复用同一个 clientOrderId 保持幂等。"""
+        cli = self._as_venue(cli)
         attempts, delay = self._retry_cfg("sl_retry_attempts", "sl_retry_delay_sec")
-        cid = str(params.get("newClientOrderId") or "")
+        cid = client_order_id or self._tag(label.upper())
         last_exc: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
-                return cli.place_order(params)
+                return cli.place_order(
+                    symbol=symbol, side=side, order_type=order_type, qty=qty,
+                    price=price, reduce_only=reduce_only, client_order_id=cid,
+                    stop_price=stop_price, close_position=close_position,
+                    working_type=working_type,
+                )
             except Exception as exc:
                 last_exc = exc
                 _LOG.error("%s 挂单失败 (%s 第 %d/%d 次, cid=%s): %s",
                            label, symbol, attempt, attempts, cid, exc)
                 self._audit(f"{label.lower()}_place_failed", symbol, ok=False,
                             detail=f"attempt {attempt}/{attempts} cid={cid}: {exc}")
+                recovered = self._query_order_by_cid(
+                    cli, symbol, cid,
+                    is_algo=(str(order_type).upper() in _ALGO_ORDER_TYPES
+                             or str(order_type).upper() in ("STOP", "TAKE_PROFIT",
+                                                            "TAKE_PROFIT_MARKET")),
+                )
+                if recovered:
+                    return recovered
                 if attempt < attempts:
                     self._sleep_backoff(attempt, delay)
         assert last_exc is not None
@@ -923,28 +1154,38 @@ class ExecutionBridge:
                 self._cfg["local_positions"] = positions
                 self._save_cfg()
 
-    def _place_protective_sl(self, cli: BinanceFuturesClient, symbol: str, *,
-                             side: str, sl_price: float) -> dict:
-        """挂保护性止损（closePosition=true），失败时有界重试且复用同一 clientOrderId。"""
+    def _place_protective_sl(self, cli, symbol: str, *, side: str, sl_price: float,
+                             qty: float | None = None) -> dict:
+        """挂保护性止损，失败时有界重试且复用同一 clientOrderId。"""
+        cli = self._as_venue(cli)
         sym = symbol.upper()
-        close_side = "SELL" if side == "buy" else "BUY"
+        close_side = "sell" if side == "buy" else "buy"
         sl_px = cli.quantize_price(sym, sl_price)
         wt = self._cfg.get("working_type", "CONTRACT_PRICE")
         attempts, delay = self._retry_cfg("sl_retry_attempts", "sl_retry_delay_sec")
         cid = self._tag("SL")
-        params = {
-            "symbol": sym,
-            "side": close_side,
-            "type": "STOP_MARKET",
-            "stopPrice": sl_px,
-            "closePosition": "true",
-            "workingType": wt,
-            "newClientOrderId": cid,
-        }
+        exchange = str(getattr(cli, "exchange_id", "") or self._exchange()).lower()
+        qty_val = float(qty or 0.0)
+        if exchange != "binance" and qty_val <= 0:
+            try:
+                qty_val = self._pos_abs_qty(cli.get_position(sym))
+            except Exception:
+                qty_val = 0.0
         last_exc: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
-                res = cli.place_order(params)
+                if exchange == "binance":
+                    res = cli.place_order(
+                        symbol=sym, side=close_side, order_type="STOP_MARKET",
+                        qty=0.0, stop_price=float(sl_px), close_position=True,
+                        client_order_id=cid, working_type=wt,
+                    )
+                else:
+                    res = cli.place_order(
+                        symbol=sym, side=close_side, order_type="STOP_MARKET",
+                        qty=qty_val, stop_price=float(sl_px), reduce_only=True,
+                        client_order_id=cid,
+                    )
                 return {
                     "ok": True, "sl_price": sl_px, "client_order_id": cid,
                     "attempts": attempt, "result": res,
@@ -955,6 +1196,12 @@ class ExecutionBridge:
                            sym, attempt, attempts, cid, exc)
                 self._audit("sl_place_failed", sym, ok=False,
                             detail=f"attempt {attempt}/{attempts} cid={cid}: {exc}")
+                recovered = self._query_order_by_cid(cli, sym, cid, is_algo=True)
+                if recovered:
+                    return {
+                        "ok": True, "sl_price": sl_px, "client_order_id": cid,
+                        "attempts": attempt, "result": recovered, "recovered": True,
+                    }
                 if attempt < attempts:
                     self._sleep_backoff(attempt, delay)
         return {
@@ -962,9 +1209,10 @@ class ExecutionBridge:
             "attempts": attempts, "error": str(last_exc),
         }
 
-    def _emergency_close_position(self, cli: BinanceFuturesClient, symbol: str, *,
+    def _emergency_close_position(self, cli, symbol: str, *,
                                   reason: str = "", tag: str = "EMG") -> dict:
         """reduce-only 市价紧急平仓，带重试并在响应丢失时按 clientOrderId 反查。"""
+        cli = self._as_venue(cli)
         sym = symbol.upper()
         attempts, delay = self._retry_cfg("close_retry_attempts", "close_retry_delay_sec")
         cid = self._tag(tag)
@@ -972,20 +1220,21 @@ class ExecutionBridge:
         for attempt in range(1, attempts + 1):
             try:
                 ex_pos = cli.get_position(sym)
-                qty = float(ex_pos.get("abs_qty") or 0.0)
+                qty = self._pos_abs_qty(ex_pos)
                 if qty <= 0:
                     return {"ok": True, "closed_qty": 0.0, "detail": "already_flat",
                             "attempts": attempt, "client_order_id": cid}
-                close_side = "SELL" if float(ex_pos.get("position_amt") or 0.0) > 0 else "BUY"
+                signed = self._pos_signed_qty(ex_pos)
+                ex_side = self._pos_side(ex_pos)
+                if signed != 0:
+                    close_side = "sell" if signed > 0 else "buy"
+                else:
+                    close_side = "sell" if ex_side == "buy" else "buy"
                 _, q_str = cli.quantize_qty(sym, qty)
-                res = cli.place_order({
-                    "symbol": sym,
-                    "side": close_side,
-                    "type": "MARKET",
-                    "quantity": q_str,
-                    "reduceOnly": "true",
-                    "newClientOrderId": cid,
-                })
+                res = cli.place_order(
+                    symbol=sym, side=close_side, order_type="MARKET",
+                    qty=float(q_str), reduce_only=True, client_order_id=cid,
+                )
                 return {"ok": True, "closed_qty": qty, "result": res,
                         "attempts": attempt, "client_order_id": cid}
             except Exception as exc:
@@ -1003,13 +1252,13 @@ class ExecutionBridge:
         return {"ok": False, "error": str(last_exc), "attempts": attempts,
                 "client_order_id": cid}
 
-    def _handle_sl_failure(self, cli: BinanceFuturesClient, symbol: str, side: str,
-                           error: str) -> dict:
+    def _handle_sl_failure(self, cli, symbol: str, side: str, error: str) -> dict:
         """保护性止损最终失败：先全撤普通/条件挂单，再紧急平仓并锁定安全熔断。"""
+        cli = self._as_venue(cli)
         sym = symbol.upper()
         for phase in ("before_close", "after_close"):
             try:
-                cli.cancel_all_orders(sym)
+                cli.cancel_all(sym)
             except Exception as exc:
                 _LOG.warning("保护性止损失败回滚撤单异常 (%s %s): %s", sym, phase, exc)
                 self._audit("sl_rollback_cancel_failed", sym, ok=False,
@@ -1032,32 +1281,41 @@ class ExecutionBridge:
         )
         return {"ok": False, "safety_halt_reason": reason, "emergency_close": close_res}
 
-    def _place_brackets(self, cli: BinanceFuturesClient, symbol: str, pos) -> dict:
-        """成交后挂保护性止损（closePosition=true）与 TP1/TP2 减仓止盈。"""
+    @staticmethod
+    def _field(obj, name: str, default=None):
+        if isinstance(obj, dict):
+            return obj.get(name, default)
+        return getattr(obj, name, default)
+
+    def _place_brackets(self, cli, symbol: str, pos) -> dict:
+        """成交后挂保护性止损与 TP1/TP2 减仓止盈。"""
+        cli = self._as_venue(cli)
         sym = symbol.upper()
         ex_pos = cli.get_position(sym)
-        qty = ex_pos["abs_qty"]
+        qty = self._pos_abs_qty(ex_pos)
         if qty <= 0:
-            # 突破单/限价单刚触发时交易所撮合可能有毫秒级延迟，稍等 0.4s 重读一次
             time.sleep(0.4)
             ex_pos = cli.get_position(sym)
-            qty = ex_pos["abs_qty"]
+            qty = self._pos_abs_qty(ex_pos)
         if qty <= 0:
             self._audit("brackets_skip", sym, ok=False, detail="交易所当前无对应持仓，跳过挂保护单")
             return {"ok": False, "detail": "no_position"}
 
+        pos_side = str(self._field(pos, "side", "") or "").lower()
+        sl_price = self._field(pos, "sl", None)
+        tp1 = self._field(pos, "tp1", None)
+        tp2 = self._field(pos, "tp2", None)
+
         self._cancel_managed(cli, sym, ("SET_SL_", "SET_TP1_", "SET_TP2_", "SET_REV_"))
 
-        # 1) 永久锁定结构止损：closePosition=true 自动覆盖全部剩余仓位（平半仓后无需改止损量）
-        sl_res = self._place_protective_sl(cli, sym, side=pos.side, sl_price=pos.sl)
+        sl_res = self._place_protective_sl(cli, sym, side=pos_side, sl_price=sl_price, qty=qty)
         if not sl_res.get("ok"):
             self._clear_tracked_position(sym)
-            halt = self._handle_sl_failure(cli, sym, pos.side, str(sl_res.get("error") or ""))
+            halt = self._handle_sl_failure(cli, sym, pos_side, str(sl_res.get("error") or ""))
             return {"ok": False, "error": "sl_placement_failed", **halt}
 
-        self._set_tracked_position(sym, side=pos.side, qty=qty, sl=pos.sl)
+        self._set_tracked_position(sym, side=pos_side, qty=qty, sl=sl_price)
 
-        # 2) TP1（半仓）+ TP2（剩半仓）：失败明确记录并告警，绝不静默吞掉
         tp_res: dict = {"ok": True}
         try:
             self._place_tp_orders(cli, sym, pos, qty)
@@ -1070,70 +1328,43 @@ class ExecutionBridge:
                 f"【执行告警】{sym} 保护性止损已挂好，但止盈挂单失败：{exc}",
             )
         self._audit("brackets", sym, ok=True,
-                    detail=f"qty={qty} SL={sl_res['sl_price']} TP1={pos.tp1} TP2={pos.tp2} "
+                    detail=f"qty={qty} SL={sl_res['sl_price']} TP1={tp1} TP2={tp2} "
                            f"sl_attempts={sl_res['attempts']}")
         return {"ok": True, "sl": sl_res, "tp": tp_res}
 
-    def _place_tp_orders(self, cli: BinanceFuturesClient, symbol: str, pos, qty: float) -> None:
+    def _place_tp_orders(self, cli, symbol: str, pos, qty: float) -> None:
+        cli = self._as_venue(cli)
         sym = symbol.upper()
-        close_side = "SELL" if pos.side == "buy" else "BUY"
+        pos_side = str(self._field(pos, "side", "") or "").lower()
+        close_side = "sell" if pos_side == "buy" else "buy"
         wt = self._cfg["working_type"]
         flt = cli.get_symbol_filters(sym)
         full_dec, full_str = cli.quantize_qty(sym, qty)
         if float(full_dec) < flt["minQty"]:
             return
+        tp1 = self._field(pos, "tp1", None)
+        tp2 = self._field(pos, "tp2", None)
+        half_closed = bool(self._field(pos, "half_closed", False))
 
-        if pos.half_closed or abs(pos.tp2 - pos.tp1) < 1e-12:
-            tp_px = cli.quantize_price(sym, pos.tp2)
-            self._place_order_with_retry(cli, {
-                "symbol": sym,
-                "side": close_side,
-                "type": "TAKE_PROFIT_MARKET",
-                "stopPrice": tp_px,
-                "quantity": full_str,
-                "reduceOnly": "true",
-                "workingType": wt,
-                "newClientOrderId": self._tag("TP2"),
-            }, label="TP2", symbol=sym)
+        def _place(label: str, qty_str: str, px: float) -> None:
+            self._place_order_with_retry(
+                cli, symbol=sym, side=close_side, order_type="TAKE_PROFIT_MARKET",
+                qty=float(qty_str), stop_price=float(cli.quantize_price(sym, px)),
+                reduce_only=True, client_order_id=self._tag(label),
+                label=label, working_type=wt,
+            )
+
+        if half_closed or abs(float(tp2) - float(tp1)) < 1e-12:
+            _place("TP2", full_str, tp2)
             return
 
         q1_dec, q1_str = cli.quantize_qty(sym, float(full_dec) / 2.0)
         q2_dec, q2_str = cli.quantize_qty(sym, float(full_dec - q1_dec))
         if float(q1_dec) < flt["minQty"] or float(q2_dec) < flt["minQty"]:
-            # 仓位太小拆不了半仓时，整体放到 TP1
-            tp1_px = cli.quantize_price(sym, pos.tp1)
-            self._place_order_with_retry(cli, {
-                "symbol": sym,
-                "side": close_side,
-                "type": "TAKE_PROFIT_MARKET",
-                "stopPrice": tp1_px,
-                "quantity": full_str,
-                "reduceOnly": "true",
-                "workingType": wt,
-                "newClientOrderId": self._tag("TP1"),
-            }, label="TP1", symbol=sym)
+            _place("TP1", full_str, tp1)
             return
-
-        self._place_order_with_retry(cli, {
-            "symbol": sym,
-            "side": close_side,
-            "type": "TAKE_PROFIT_MARKET",
-            "stopPrice": cli.quantize_price(sym, pos.tp1),
-            "quantity": q1_str,
-            "reduceOnly": "true",
-            "workingType": wt,
-            "newClientOrderId": self._tag("TP1"),
-        }, label="TP1", symbol=sym)
-        self._place_order_with_retry(cli, {
-            "symbol": sym,
-            "side": close_side,
-            "type": "TAKE_PROFIT_MARKET",
-            "stopPrice": cli.quantize_price(sym, pos.tp2),
-            "quantity": q2_str,
-            "reduceOnly": "true",
-            "workingType": wt,
-            "newClientOrderId": self._tag("TP2"),
-        }, label="TP2", symbol=sym)
+        _place("TP1", q1_str, tp1)
+        _place("TP2", q2_str, tp2)
 
     def sync_transition(
         self,
@@ -1149,8 +1380,8 @@ class ExecutionBridge:
         outcome: str = "",
         net_R: float | None = None,
     ) -> None:
-        """响应 LiveEngine 单步状态变迁，串行化同步到币安 Testnet / Live。"""
-        if source not in ("binance", "binance_spot"):
+        """响应 LiveEngine 单步状态变迁，串行化同步到配置的交易所。"""
+        if not str(source or "").lower().startswith(self._exchange()):
             return
         with self._exec_lock:
             self._sync_transition_locked(
@@ -1209,40 +1440,46 @@ class ExecutionBridge:
 
             # 3) 持仓期间修改 TP1/TP2：仅重挂止盈单，不动已锁定的 SL
             if previous_position is not None and current_position is not None:
-                if (previous_position.tp1 != current_position.tp1
-                        or previous_position.tp2 != current_position.tp2):
+                cur_tp1 = self._field(current_position, "tp1", None)
+                cur_tp2 = self._field(current_position, "tp2", None)
+                prev_tp1 = self._field(previous_position, "tp1", None)
+                prev_tp2 = self._field(previous_position, "tp2", None)
+                if prev_tp1 != cur_tp1 or prev_tp2 != cur_tp2:
                     ex_pos = cli.get_position(sym)
-                    if ex_pos["abs_qty"] > 0:
+                    qty = self._pos_abs_qty(ex_pos)
+                    if qty > 0:
                         self._cancel_managed(cli, sym, ("SET_TP1_", "SET_TP2_"))
-                        self._place_tp_orders(cli, sym, current_position, ex_pos["abs_qty"])
+                        self._place_tp_orders(cli, sym, current_position, qty)
                         self._audit("modify_tp", sym, ok=True,
-                                    detail=f"TP1={current_position.tp1} TP2={current_position.tp2}")
+                                    detail=f"TP1={cur_tp1} TP2={cur_tp2}")
 
                 # 持仓期间反向平仓挂单新增/更新/撤销
                 if current_order != previous_order:
                     self._cancel_managed(cli, sym, ("SET_REV_",))
-                    if current_order is not None and current_order.side != current_position.side:
+                    cur_pos_side = str(self._field(current_position, "side", "") or "").lower()
+                    if current_order is not None and self._field(current_order, "side", "") != cur_pos_side:
                         ex_pos = cli.get_position(sym)
-                        if ex_pos["abs_qty"] > 0:
-                            _, q_str = cli.quantize_qty(sym, ex_pos["abs_qty"])
-                            side_u = "BUY" if current_order.side == "buy" else "SELL"
-                            px_str = cli.quantize_price(sym, current_order.entry)
-                            if current_order.kind == "stop":
-                                params = {
-                                    "symbol": sym, "side": side_u, "type": "STOP_MARKET",
-                                    "stopPrice": px_str, "quantity": q_str, "reduceOnly": "true",
-                                    "workingType": self._cfg["working_type"],
-                                    "newClientOrderId": self._tag("REV"),
-                                }
+                        qty = self._pos_abs_qty(ex_pos)
+                        if qty > 0:
+                            _, q_str = cli.quantize_qty(sym, qty)
+                            side_l = "buy" if self._field(current_order, "side", "") == "buy" else "sell"
+                            side_u = "BUY" if side_l == "buy" else "SELL"
+                            px_str = cli.quantize_price(sym, self._field(current_order, "entry", 0.0))
+                            cid = self._tag("REV")
+                            if self._field(current_order, "kind", "") == "stop":
+                                cli.place_order(
+                                    symbol=sym, side=side_l, order_type="STOP_MARKET",
+                                    qty=float(q_str), stop_price=float(px_str),
+                                    reduce_only=True, client_order_id=cid,
+                                    working_type=self._cfg["working_type"],
+                                )
                             else:
-                                params = {
-                                    "symbol": sym, "side": side_u, "type": "LIMIT",
-                                    "price": px_str, "quantity": q_str, "reduceOnly": "true",
-                                    "timeInForce": "GTC",
-                                    "newClientOrderId": self._tag("REV"),
-                                }
-                            cli.place_order(params)
-                            self._audit("reverse_exit", sym, ok=True, detail=f"{current_order.kind} {side_u} @ {px_str}")
+                                cli.place_order(
+                                    symbol=sym, side=side_l, order_type="LIMIT",
+                                    qty=float(q_str), price=float(px_str),
+                                    reduce_only=True, client_order_id=cid,
+                                )
+                            self._audit("reverse_exit", sym, ok=True, detail=f"{self._field(current_order, 'kind', '')} {side_u} @ {px_str}")
                 return
 
             # 4) 空仓挂单：撤销或新挂/改挂开仓单
@@ -1265,18 +1502,23 @@ class ExecutionBridge:
                     )
                     return
                 ex_pos = cli.get_position(sym)
-                if ex_pos["abs_qty"] > 0:
+                if self._pos_abs_qty(ex_pos) > 0:
                     self._audit("risk_block", sym, ok=False,
-                                detail=f"交易所已有未平仓位 {ex_pos['position_amt']}，拒绝重复开仓")
+                                detail=f"交易所已有未平仓位 {self._pos_signed_qty(ex_pos)}，拒绝重复开仓")
                     return
                 cli.ensure_margin_and_leverage(
                     sym, leverage=int(self._cfg["leverage"]), margin_type=self._cfg["margin_type"],
                 )
-                _, q_str = self.compute_order_qty(cli, sym, current_order.entry, current_order.sl)
-                side_u = "BUY" if current_order.side == "buy" else "SELL"
-                px_str = cli.quantize_price(sym, current_order.entry)
+                _, q_str = self.compute_order_qty(
+                    cli, sym, float(self._field(current_order, "entry", 0.0)),
+                    float(self._field(current_order, "sl", 0.0)),
+                )
+                side_l = "buy" if self._field(current_order, "side", "") == "buy" else "sell"
+                side_u = "BUY" if side_l == "buy" else "SELL"
+                px_str = cli.quantize_price(sym, float(self._field(current_order, "entry", 0.0)))
                 cid = self._tag("ENT")
-                if current_order.kind == "stop":
+                order_kind = str(self._field(current_order, "kind", "") or "")
+                if order_kind == "stop":
                     last_px = cli.get_ticker_price(sym)
                     if (side_u == "BUY" and float(px_str) <= last_px) or (side_u == "SELL" and float(px_str) >= last_px):
                         self._audit(
@@ -1284,18 +1526,14 @@ class ExecutionBridge:
                             detail=f"突破价 {px_str} 已被现价 {last_px} 越过，跳过以防立即触发异常",
                         )
                         return
-                    params = {
-                        "symbol": sym, "side": side_u, "type": "STOP_MARKET",
-                        "stopPrice": px_str, "quantity": q_str,
-                        "workingType": self._cfg["working_type"],
-                        "newClientOrderId": cid,
+                    order_type = "STOP_MARKET"
+                    place_kwargs = {
+                        "stop_price": float(px_str),
+                        "working_type": self._cfg["working_type"],
                     }
                 else:
-                    params = {
-                        "symbol": sym, "side": side_u, "type": "LIMIT",
-                        "price": px_str, "quantity": q_str, "timeInForce": "GTC",
-                        "newClientOrderId": cid,
-                    }
+                    order_type = "LIMIT"
+                    place_kwargs = {"price": float(px_str)}
                 # 下单前最后一刻复核模式与熔断锁，防止并发 Kill Switch/对账锁定后仍发出实盘开仓单
                 with self._lock:
                     final_mode = self._cfg.get("mode", "paper")
@@ -1307,24 +1545,30 @@ class ExecutionBridge:
                     self._audit("risk_block", sym, ok=False, detail=f"安全熔断/对账锁定中，拒绝新开仓：{blocked}")
                     return
                 try:
-                    res = cli.place_order(params)
+                    res = cli.place_order(
+                        symbol=sym, side=side_l, order_type=order_type,
+                        qty=float(q_str), client_order_id=cid, **place_kwargs,
+                    )
                 except Exception as exc:
                     # 超时/响应丢失等歧义失败：先按 clientOrderId 反查，避免已接受订单被当作失败
                     recovered = self._query_order_by_cid(
-                        cli, sym, cid, is_algo=(params["type"] in _ALGO_ORDER_TYPES),
+                        cli, sym, cid, is_algo=(order_type in _ALGO_ORDER_TYPES),
                     )
                     if not recovered:
                         raise
                     res = recovered
                     self._audit("entry_recovered", sym, ok=True,
                                 detail=f"cid={cid} 响应异常但交易所已接受: {exc}")
-                oid = res.get("algoId") if res.get("algoId") is not None else res.get("orderId")
+                oid = (res.get("algoId") if isinstance(res, dict) else None)
+                if oid is None:
+                    oid = (res.get("orderId") if isinstance(res, dict)
+                           else getattr(res, "order_id", ""))
                 self._audit(
                     "place_entry", sym, ok=True,
-                    detail=f"{current_order.kind} {side_u} qty={q_str} @ {px_str} (oid={oid} cid={cid})",
+                    detail=f"{order_kind} {side_u} qty={q_str} @ {px_str} (oid={oid} cid={cid})",
                 )
         except Exception as exc:
-            _LOG.warning("币安执行同步失败 (%s %s): %s", mode, sym, exc)
+            _LOG.warning("交易所执行同步失败 (%s %s %s): %s", mode, self._exchange(), sym, exc)
             self._audit("exec_error", sym, ok=False, detail=str(exc))
 
     def _entries_blocked_reason(self) -> str:
@@ -1335,8 +1579,9 @@ class ExecutionBridge:
                 return f"reconcile_halted:{self._cfg.get('reconcile_halt_reason') or 'drift'}"
         return ""
 
-    def _refresh_daily_pnl(self, cli: BinanceFuturesClient, symbol: str | None = None) -> tuple[float, str, float]:
+    def _refresh_daily_pnl(self, cli, symbol: str | None = None) -> tuple[float, str, float]:
         """获取账户级当日已实现/未实现盈亏；交易所接口失败时回退到引擎估算并标注来源。"""
+        cli = self._as_venue(cli)
         with self._lock:
             self._reset_day_if_needed()
             day = self._cfg.get("daily_loss_date") or _today_utc()
@@ -1349,8 +1594,7 @@ class ExecutionBridge:
         realized: float | None = None
         source = "engine_fallback"
         try:
-            # 账户级已实现盈亏（不按 symbol 过滤），与账户级熔断状态保持一致
-            realized = float(cli.get_daily_realized_pnl(symbol=None, start_time_ms=start_ms))
+            realized = float(cli.get_daily_realized_pnl(start_ms))
             source = "exchange"
         except Exception as exc:
             _LOG.warning("获取交易所当日已实现盈亏失败，回退到引擎估算 (%s): %s", symbol or "-", exc)
@@ -1366,7 +1610,7 @@ class ExecutionBridge:
         if not unrealized_ok and symbol:
             try:
                 pos = cli.get_position(symbol)
-                unrealized = float(pos.get("unrealized_pnl") or 0.0)
+                unrealized = self._pos_unrealized(pos)
             except Exception:
                 unrealized = 0.0
         with self._lock:
@@ -1378,7 +1622,8 @@ class ExecutionBridge:
             realized_val = float(self._cfg.get("daily_realized_pnl_usdt") or 0.0)
         return realized_val, source, unrealized
 
-    def _check_daily_loss_breaker(self, cli: BinanceFuturesClient, symbol: str | None) -> dict:
+    def _check_daily_loss_breaker(self, cli, symbol: str | None) -> dict:
+        cli = self._as_venue(cli)
         sym = symbol.upper() if symbol else None
         realized, source, unrealized = self._refresh_daily_pnl(cli, sym)
         with self._lock:
@@ -1397,7 +1642,7 @@ class ExecutionBridge:
         if tripped and force and not already_closed_symbol and sym:
             closed = False
             try:
-                cli.cancel_all_orders(sym)
+                cli.cancel_all(sym)
                 close_res = self._emergency_close_position(cli, sym, reason="daily_loss_breaker", tag="BRK")
                 closed = bool(close_res.get("ok"))
                 self._clear_tracked_position(sym)
@@ -1481,8 +1726,6 @@ class ExecutionBridge:
         except (TypeError, ValueError):
             sl_f = None
         if side not in ("buy", "sell"):
-            if qty_f is not None and qty_f > 0:
-                return None
             return None
         if qty_f is not None and qty_f <= 0:
             return None
@@ -1490,16 +1733,27 @@ class ExecutionBridge:
 
     @staticmethod
     def _has_protective_sl(open_orders: list[dict], position_side: str) -> bool:
+        from web.exchanges.base import client_id_matches
         close_side = "sell" if position_side == "buy" else "buy"
         for o in open_orders or []:
             if not isinstance(o, dict):
                 continue
+            flag = o.get("stop_loss")
+            if flag is False:
+                continue
+            if flag is True:
+                return True
             otype = str(o.get("type") or o.get("orderType") or "").upper()
             if otype not in ("STOP", "STOP_MARKET"):
                 continue
-            cid = str(o.get("clientOrderId") or o.get("clientAlgoId") or "")
+            cid = str(o.get("clientOrderId") or o.get("clientAlgoId")
+                      or o.get("algoClOrdId") or o.get("orderLinkId") or "")
+            if client_id_matches(cid, ("SET_SL_",)):
+                return True
+            if _as_bool(o.get("closePosition")):
+                return True
             side = str(o.get("side") or "").lower()
-            if cid.startswith("SET_SL_") or _as_bool(o.get("closePosition")) or side == close_side:
+            if side == close_side and not client_id_matches(cid, ("SET_TP", "SET_REV", "SET_ENT")):
                 return True
         return False
 
@@ -1542,8 +1796,8 @@ class ExecutionBridge:
             }
 
         local = self._normalize_local_position(local_position, sym)
-        ex_qty = float(ex_pos.get("abs_qty") or 0.0)
-        ex_side = str(ex_pos.get("side") or "").lower()
+        ex_qty = self._pos_abs_qty(ex_pos)
+        ex_side = self._pos_side(ex_pos)
         ex_open = ex_qty > 0
         local_open = bool(local and local.get("side") in ("buy", "sell"))
         drifts: list[dict] = []
@@ -1585,7 +1839,7 @@ class ExecutionBridge:
                 sl_price = local.get("sl")
                 if sl_price is not None and float(sl_price) > 0:
                     sl_res = self._place_protective_sl(
-                        cli, sym, side=ex_side, sl_price=float(sl_price),
+                        cli, sym, side=ex_side, sl_price=float(sl_price), qty=ex_qty,
                     )
                     drift["replaced"] = bool(sl_res.get("ok"))
                     drift["sl_price"] = sl_res.get("sl_price")
@@ -1653,7 +1907,7 @@ class ExecutionBridge:
             "status": status,
             "symbol": sym,
             "drifts": drifts,
-            "exchange_position": ex_pos,
+            "exchange_position": self._pos_payload(ex_pos, sym),
             "local_position": local,
             "reconcile_halted": reconcile_halted,
             "reconcile_halt_reason": halt_reason,
@@ -1747,21 +2001,24 @@ class ExecutionBridge:
             return {"ok": True, "mode": "paper", "detail": "已处于模拟模式，无需平仓"}
         try:
             cli = self._client_for(prev_mode)
-            cli.cancel_all_orders(sym)
+            cli.cancel_all(sym)
             ex_pos = cli.get_position(sym)
+            qty = self._pos_abs_qty(ex_pos)
             closed_qty = 0.0
-            if ex_pos["abs_qty"] > 0:
-                close_side = "SELL" if ex_pos["position_amt"] > 0 else "BUY"
-                _, q_str = cli.quantize_qty(sym, ex_pos["abs_qty"])
-                cli.place_order({
-                    "symbol": sym,
-                    "side": close_side,
-                    "type": "MARKET",
-                    "quantity": q_str,
-                    "reduceOnly": "true",
-                    "newClientOrderId": self._tag("KILL"),
-                })
-                closed_qty = ex_pos["abs_qty"]
+            if qty > 0:
+                signed = self._pos_signed_qty(ex_pos)
+                ex_side = self._pos_side(ex_pos)
+                if signed != 0:
+                    close_side = "sell" if signed > 0 else "buy"
+                else:
+                    close_side = "sell" if ex_side == "buy" else "buy"
+                _, q_str = cli.quantize_qty(sym, qty)
+                cli.place_order(
+                    symbol=sym, side=close_side, order_type="MARKET",
+                    qty=float(q_str), reduce_only=True,
+                    client_order_id=self._tag("KILL"),
+                )
+                closed_qty = qty
             msg = f"紧急全撤并市价平仓完成（原模式 {prev_mode} → paper，平仓量 {closed_qty}）"
             self._clear_tracked_position(sym)
             self._audit("kill_switch", sym, ok=True, detail=msg)
