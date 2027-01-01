@@ -16,6 +16,7 @@ import statistics
 
 from . import cards as CARDS
 from . import config as C
+from . import sqlite_store as SQ
 
 
 def _first_entry_decision(ep: dict) -> dict | None:
@@ -273,6 +274,16 @@ def load_episodes(ep_dir: Path | None = None, *, include_live: bool = False) -> 
     for folder, pattern in folders:
         if not folder.exists():
             continue
+        db_path = folder / "episodes.db"
+        use_db = db_path.is_file() and getattr(C, "EPISODE_STORAGE", "sqlite").strip().lower() != "files"
+        if use_db:
+            try:
+                indexed = SQ.list_episodes(db_path)
+                if indexed:
+                    out.extend(indexed)
+                    continue
+            except Exception:
+                pass
         for p in sorted(folder.glob(pattern)):
             try:
                 out.append(json.loads(p.read_text(encoding="utf-8")))
