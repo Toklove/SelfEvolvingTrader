@@ -24,7 +24,7 @@ from .runner import estimate_regime
 
 SERVER_INFO = {
     "name": "self-evolving-trader",
-    "version": "0.4.0",
+    "version": "0.5.0",
 }
 PROTOCOL_VERSION = "2024-11-05"
 

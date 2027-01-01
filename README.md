@@ -13,7 +13,7 @@
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-configure-an-openai-compatible-llm-endpoint)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#binance-futures-testnet-and-live-execution)
 [![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-273%20Passed-2ee6b6)](#running-tests)
+[![Tests](https://img.shields.io/badge/Tests-346%20Passed-2ee6b6)](#running-tests)
 [![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#mcp-server-integration)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
@@ -279,9 +279,9 @@ Expose regime classification, Strategy Packs, Experience Card retrieval, and per
 
 ### Multi-Exchange Execution Adapters (`web/exchanges/`)
 `web/exchanges/` provides a unified `ExchangeAdapter` interface with shared risk-based sizing (`compute_risk_qty`) and symbol normalization (`BTCUSDT` → `BTC-USDT-SWAP` / `BTC`). `GET /api/exec/exchanges` exposes the honest wiring status of every registered exchange:
-- **Binance USDT-M Futures** (`BinanceAdapter`, `execution_wired: true`) — Testnet & Live; conditional orders route through the Futures Algo Order API and cancel-all covers both regular and algo orders. This is currently the only exchange wired into the live engine and Web UI order router.
-- **OKX V5 Perpetual Swap** (`OKXPerpAdapter`, `execution_wired: false`, `status: adapter_only`) — programmatic Demo/Testnet & Live adapter, not wired into live execution.
-- **Bybit V5 Linear Perpetual** (`BybitLinearAdapter`, `execution_wired: false`, `status: adapter_only`) — programmatic Testnet/Live adapter, not wired into live execution.
+- **Binance USDT-M Futures** (`BinanceAdapter`, `execution_wired: true`, `status: live_wired`) — Testnet & Live; conditional orders route through the Futures Algo Order API and cancel-all covers both regular and algo orders.
+- **OKX V5 Perpetual Swap** (`OKXPerpAdapter`, `execution_wired: true`, `status: live_wired`) — Demo/Testnet & Live wired into the unified `ExecutionBridge` safety pipeline (exact `Decimal` `ctVal` contract conversion, inverse contract rejection, conditional/OCO algo SL/TP, paginated bills PnL breaker, Web UI selector + passphrase support).
+- **Bybit V5 Linear Perpetual** (`BybitLinearAdapter`, `execution_wired: true`, `status: live_wired`) — Testnet & Live wired into the unified `ExecutionBridge` safety pipeline (`StopOrder` conditional SL/TP, paginated closed-PnL breaker, fail-closed leverage, Web UI selector).
 - **Hyperliquid Perpetual DEX** (`HyperliquidAdapter`, `execution_wired: false`, `status: adapter_only`) — programmatic Mainnet `/info` + pluggable EIP-712 signer adapter (testnet mode rejected), not wired into live execution.
 
 ---
@@ -332,7 +332,7 @@ Binds to `127.0.0.1:8777` by default and persists `./data`, `./knowledge/cards`,
 │   ├── seed/                # Chinese Al Brooks Price Action & 5-regime reference guides (8 seed files)
 │   ├── packs/               # Pluggable Strategy Packs (ict-smc, wyckoff, chanlun + contributor guide)
 │   └── cards/               # Evolved Experience Cards (per-regime JSONL, shared across EN/ZH, gitignored)
-├── tests/                   # Unit test suite (273 tests)
+├── tests/                   # Unit test suite (346 tests)
 ├── Dockerfile               # Container build definition
 └── docker-compose.yml       # One-command Docker Compose orchestration
 ```

@@ -302,4 +302,14 @@ def test_version_parity_pyproject_matches_mcp_server_info():
     project_block = pyproject.split("[project]", 1)[1]
     match = re.search(r'^version\s*=\s*"([^"]+)"', project_block, re.M)
     assert match, "project version not found in pyproject.toml"
-    assert match.group(1) == MCP.SERVER_INFO["version"] == "0.4.0"
+    assert match.group(1) == MCP.SERVER_INFO["version"] == "0.5.0"
+
+
+def test_web_ui_multi_exchange_venue_selector_and_okx_passphrase_contract():
+    app_src = (ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'id="exVenue"' in app_src
+    for venue in ('value="binance"', 'value="okx"', 'value="bybit"'):
+        assert venue in app_src
+    assert 'id="exTestPass"' in app_src and 'id="exLivePass"' in app_src
+    assert "okx_testnet_passphrase" in app_src and "okx_live_passphrase" in app_src
+    assert "exchange: venue" in app_src

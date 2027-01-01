@@ -4,6 +4,19 @@ All notable changes to **SelfEvolvingTrader** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2027-01-01
+
+### Added
+- **Unified Multi-Exchange Live Execution Bridge (`web/binance_exec.py`, `web/exchanges/`)**: OKX V5 Perpetual Swap and Bybit V5 Linear Perpetual are now wired into the same serialized L3 safety state machine as Binance (`_exec_lock -> _lock`, startup/periodic reconciliation, same-`clientOrderId` protective SL retry + fail-closed flat-verified emergency close rollback, paginated exchange-realized daily loss breaker with truncation detection, and Web UI venue selector + OKX passphrase credentials). `GET /api/exec/exchanges` reports `execution_wired: true` for `binance`, `okx`, and `bybit` while keeping `hyperliquid` honestly marked `adapter_only`.
+- **Single-Writer WAL SQLite Episode Store (`sim/sqlite_store.py`, `sim/store.py`, `sim/report.py`)**: zero-dependency stdlib `sqlite3` WAL-mode store (`EPISODE_STORAGE=sqlite|files`, default `sqlite`) with `RLock`-serialized atomic upserts, multi-column indexes, idempotent incremental migration of legacy/late-dropped JSON files, DB-aware `next_episode_id()`, and corrupt-DB fallback.
+- **Strategy Pack Runtime Rules, Causal Structural Signals & `--compare-packs` Ablation (`sim/pack_signals.py`, `sim/rules.py`, `sim/engine.py`, `sim/benchmark.py`)**: active pack `rule_hints` (`min_rr`, `min_tp1_atr`, `max_stop_atr`) are now enforced at runtime with real bar ATR from `EpisodeRunner`; pure-causal NaN-safe structural detectors (`ict-smc` FVG/liquidity sweep/BOS, `wyckoff` VSA climax/Spring/UTAD, `chanlun` fractals/strokes/hubs) inject bilingual cues for non-default packs while keeping `al-brooks-pa` byte-compatible; `trader-benchmark --compare-packs` runs validated head-to-head multi-seed paired statistical comparisons.
+- **Real Browser Visual QA & UI Polish (`web/static/`, `tests/test_v05_browser_qa.py`)**: audited the live `--demo` terminal in a real browser across EN/ZH viewports, fixing `[hidden]` override on `.icon-btn`, `.prog-head` sole-child alignment, narrow-sidebar clipping, exchange badge wrapping, and adding automated DOM/CSS/i18n contract tests.
+
+### Fixed
+- **OKX Contract Sizing Precision**: `OKXPerpAdapter` fetches and caches `/api/v5/public/instruments` (`ctVal`, `lotSz`, `minSz`), rejects inverse/non-USDT contracts fail-closed, and uses exact `Decimal` arithmetic to prevent IEEE-754 float truncation on SL/emergency close sizing.
+- **Emergency & Timeout Close Fail-Closed Ordering**: protective SL is preserved until position close is verified flat on exchange; unverified recovery or timeout close failures retain local state and trip `safety_halted=True`.
+- **Bybit Linear Cancel-All & Leverage Fail-Closed**: removed invalid `tpslOrder` filter on linear endpoints, surfaced cancel errors to rollback/kill-switch callers, and made OKX/Bybit `set-leverage` fail closed.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
