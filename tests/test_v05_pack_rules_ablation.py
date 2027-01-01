@@ -11,6 +11,7 @@ import pytest
 from sim import benchmark as BM
 from sim import config as C
 from sim import data as D
+from sim import engine as E
 from sim import pack_signals as PS
 from sim import packs as PACKS
 from sim import prompt as P
@@ -35,12 +36,18 @@ def _flat(n: int = 30, px: float = 100.0, vol: float = 100.0) -> list[tuple]:
 
 
 def _assert_causal(fn, df: pd.DataFrame, future: list[tuple]):
-    """Appending future bars must never alter any earlier bar's signal."""
-    start = 12
-    before = [fn(df.iloc[:m]) for m in range(start, len(df) + 1)]
-    longer = pd.concat([df, _bars(future)], ignore_index=True)
-    after = [fn(longer.iloc[:m]) for m in range(start, len(longer) + 1)]
-    assert after[:len(before)] == before
+    """Truncating at t, appending future bars, or mutating bars after t cannot alter bar-t signals."""
+    cols = [df.columns.get_loc(c) for c in ("open", "high", "low", "close")]
+    future_df = _bars(future)
+    for t in range(12, len(df)):
+        prefix = df.iloc[:t + 1].reset_index(drop=True)
+        expected = fn(prefix)
+        assert fn(df.iloc[:t + 1]) == expected
+        assert fn(pd.concat([prefix, future_df], ignore_index=True).iloc[:t + 1]) == expected
+        mutated = df.copy()
+        for i in range(t + 1, len(mutated)):
+            mutated.iloc[i, cols] = [1e9, 1e9 + 50, 1e9 - 50, 1e9]
+        assert fn(mutated.iloc[:t + 1].reset_index(drop=True)) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +150,34 @@ def test_chanlun_fractals_strokes_zhongshu_and_zero_lookahead():
     assert sig_inc["merged_bars"] <= len(rows_inc) - 1
 
 
+def test_pack_signals_nan_ohlc_returns_neutral_no_fabricated_signals():
+    rows = _flat(30)
+    rows[-1] = (100.0, float("nan"), float("nan"), float("nan"))
+    df = _bars(rows)
+    ict = PS.detect_ict(df)
+    assert ict == {"fvg": "none", "fvg_level": None, "sweep": "none",
+                   "sweep_level": None, "bos": "neutral"}
+    wyk = PS.detect_wyckoff(df)
+    assert wyk["spring"] == "none" and wyk["upthrust"] == "none" and wyk["climax"] == "none"
+    assert wyk["bias"] == "neutral" and wyk["vol_ratio"] == 0.0
+    chan = PS.detect_chanlun(df)
+    assert chan["fractal"] == "none" and chan["bias"] == "neutral" and chan["zhongshu"] is None
+
+    # NaN/zero volume on the latest bar must never fabricate a VSA climax
+    rows_v = _flat(30)
+    rows_v[-1] = (100.0, 101.0, 99.0, 100.0, float("nan"))
+    assert PS.detect_wyckoff(_bars(rows_v))["climax"] == "none"
+    rows_v[-1] = (100.0, 101.0, 99.0, 100.0, 0.0)
+    assert PS.detect_wyckoff(_bars(rows_v))["climax"] == "none"
+
+    # Fewer than 5 finite OHLC rows -> neutral defaults across all detectors
+    short = _bars(_flat(4))
+    assert PS.detect_ict(short)["bos"] == "neutral"
+    assert PS.detect_ict(short)["fvg"] == "none"
+    assert PS.detect_wyckoff(short)["bias"] == "neutral"
+    assert PS.detect_chanlun(short)["fractal"] == "none"
+
+
 def test_format_pack_signals_bilingual_and_default_empty():
     df = _bars(_flat(30))
     for pid in ("ict-smc", "wyckoff", "chanlun"):
@@ -191,6 +226,24 @@ def test_pack_rule_hints_loaded_and_bounded(monkeypatch, tmp_path):
     assert sp_bad.rule_hints["max_stop_atr"] is None
     assert sp_bad.preferred_rr() == pytest.approx(1.5)
     PACKS.clear_pack_cache()
+
+
+def test_pack_rule_hint_read_time_sanitizes_mutated_values():
+    sp = PACKS.StrategyPack(
+        id="mut", name="Mut", name_zh="Mut",
+        rule_hints={"min_rr": float("nan"), "min_tp1_atr": -2.0,
+                    "max_stop_atr": 99.0, "preferred_rr": float("inf")},
+    )
+    assert sp.rule_hint("min_rr") is None
+    assert sp.rule_hint("min_rr", 1.25) == 1.25
+    assert sp.rule_hint("min_tp1_atr") is None
+    assert sp.rule_hint("max_stop_atr") is None
+    assert sp.preferred_rr() is None
+    sp.rule_hints = {"min_rr": 1.5, "min_tp1_atr": 2.0,
+                     "max_stop_atr": 2.5, "preferred_rr": 1.5}
+    assert sp.rule_hint("min_rr") == 1.5
+    assert sp.rule_hint("min_tp1_atr") == 2.0
+    assert sp.preferred_rr() == 1.5
 
 
 def test_rules_honor_pack_overrides_and_fallback(monkeypatch):
@@ -289,6 +342,11 @@ def test_prompt_native_signal_injection_bilingual_and_default_clean(monkeypatch)
             assert hdr in plan_user and hdr in dec_user
             assert "closed bars only" in plan_user or "仅使用已收盘 K 线" in plan_user
             assert "closed bars only" in dec_user or "仅使用已收盘 K 线" in dec_user
+            anon_txt = "min R:R=1.5" if lang == "en" else "最小盈亏比=1.5"
+            hard_txt = "Engine-enforced pack rules" if lang == "en" else "程序强制执行的本流派规则"
+            tp1_txt = "min TP1 ATR=2" if lang == "en" else "TP1 最小 ATR=2"
+            for system in (plan_sys, dec_sys):
+                assert hard_txt in system and anon_txt in system and tp1_txt in system
             # signal block stays out of the static system prompt
             assert hdr not in plan_sys and hdr not in dec_sys
 
@@ -296,11 +354,12 @@ def test_prompt_native_signal_injection_bilingual_and_default_clean(monkeypatch)
     monkeypatch.setattr(C, "STRATEGY_PACK", "al-brooks-pa")
     for lang in ("en", "zh"):
         monkeypatch.setattr(C, "PROMPT_LANG", lang)
-        _, plan_user = P.build_plan_prompt(df, min_gap=15.0, atr=5.0)
-        _, dec_user = P.build_decide_prompt(df, "Flat" if lang == "en" else "空仓", "震荡区间", "")
-        for user in (plan_user, dec_user):
-            for hdr in ("ICT/SMC", "Wyckoff/VSA", "Chanlun", "缠论结构信号", "结构信号 —"):
-                assert hdr not in user
+        plan_sys, plan_user = P.build_plan_prompt(df, min_gap=15.0, atr=5.0)
+        dec_sys, dec_user = P.build_decide_prompt(df, "Flat" if lang == "en" else "空仓", "震荡区间", "")
+        for text in (plan_user, dec_user, plan_sys, dec_sys):
+            for hdr in ("ICT/SMC", "Wyckoff/VSA", "Chanlun", "缠论结构信号", "结构信号 —",
+                        "Engine-enforced pack rules", "程序强制执行的本流派规则"):
+                assert hdr not in text
     assert P._native_signal_block("al-brooks-pa", df, "en") == ""
     assert P._native_signal_block("ict-smc", df, "en")
 
@@ -366,8 +425,104 @@ def test_compare_packs_statistics_and_artifacts(tmp_path):
     assert js["statistics"]["comparisons"][0]["delta_mean_R"] == pytest.approx(
         res["comparisons"][0]["delta_mean_R"]
     )
-    assert js["p_value"] == pytest.approx(res["comparisons"][0]["p_value"])
+    assert "comparison" not in js and "p_value" not in js and "delta_mean_R" not in js
     assert files["svg"].read_text(encoding="utf-8").startswith("<svg")
+
+    # Two-pack comparison promotes a singular nested `comparison` without flattening
+    res2 = BM.compare_packs("al-brooks-pa,ict-smc", episodes_by_pack=eps_by_pack)
+    files2 = BM.write_compare_packs_artifacts(
+        res2["series"], res2["comparisons"], tmp_path / "packs_out2",
+    )
+    js2 = json.loads(files2["json"].read_text(encoding="utf-8"))
+    assert len(js2["comparisons"]) == 1
+    assert js2["comparison"]["candidate_pack"] == "ict-smc"
+    assert js2["comparison"]["n_pairs"] == n
+
+
+def test_compare_packs_zero_pairs_renders_na(tmp_path):
+    eps_by_pack = {
+        "al-brooks-pa": [_ep("ep_00", 0.0)],
+        "ict-smc": [_ep("ep_00", 0.0)],
+    }
+    for eps in eps_by_pack.values():
+        eps[0]["net_R"] = None
+    res = BM.compare_packs("al-brooks-pa,ict-smc", episodes_by_pack=eps_by_pack)
+    comp = res["comparisons"][0]
+    assert comp["n_pairs"] == 0
+    assert comp["delta_mean_R"] is None
+    assert comp["ci95_low"] is None and comp["ci95_high"] is None and comp["p_value"] is None
+    md = BM.format_compare_packs_markdown(res["series"], res["comparisons"])
+    comp_md = md.split("### Head-to-Head Pack Comparison vs. Baseline", 1)[1]
+    row = next(line for line in comp_md.splitlines() if line.startswith("| **ict-smc**"))
+    assert row.count("N/A") >= 4 and "+0.0000R" not in row
+    files = BM.write_compare_packs_artifacts(res["series"], res["comparisons"], tmp_path / "zero")
+    js = json.loads(files["json"].read_text(encoding="utf-8"))
+    assert js["comparisons"][0]["n_pairs"] == 0 and js["comparison"]["n_pairs"] == 0
+    assert "delta_mean_R" not in js and "p_value" not in js
+
+
+def test_compare_packs_rejects_unknown_pack_ids(tmp_path):
+    with pytest.raises(ValueError) as exc:
+        BM.compare_packs("al-brooks-pa,not-a-pack", episodes_by_pack={})
+    msg = str(exc.value)
+    assert "not-a-pack" in msg and "al-brooks-pa" in msg and "ict-smc" in msg
+    with pytest.raises(ValueError):
+        BM.compare_packs("bogus-1,bogus-2", episodes_by_pack={})
+    with pytest.raises(SystemExit) as sysexit:
+        BM.main(["--compare-packs", "al-brooks-pa,nope", "--out-dir", str(tmp_path)])
+    assert sysexit.value.code != 0
+    assert "nope" in str(sysexit.value.code) and "ict-smc" in str(sysexit.value.code)
+
+
+def test_engine_enforces_pack_atr_bounds_through_episode_runner(monkeypatch):
+    monkeypatch.setattr(C, "STRATEGY_PACK", "ict-smc")
+
+    def run(decision):
+        class Decider:
+            def plan(self, _):
+                return E.ZonePlan("震荡区间", 100.0, 95.0)
+
+            def decide(self, _, __):
+                return decision
+
+        df = pd.DataFrame([(99, 100, 98, 99)] * 2, columns=["open", "high", "low", "close"])
+        df["time"] = [j * 900 for j in range(len(df))]
+        df["atr"] = 1.0
+        runner = E.EpisodeRunner(Decider(), "atr-bounds-test", use_ticks=False)
+        runner.begin(df, 0)
+        runner.feed(df, 1)
+        return runner
+
+    # 3xATR stop (> max_stop_atr=2.5) with 5xATR TP1 would pass min_rr but is rejected
+    r_wide = run(E.BarDecision("place_stop", "buy", 100.0, 97.0, 105.0, 110.0))
+    assert r_wide.state.pending is None and r_wide.ep.steps[-1]["extra"]["applied"] is False
+    # 1.5xATR TP1 (below min_tp1_atr=2.0) at 1.5R passes min_rr but is rejected
+    r_short = run(E.BarDecision("place_stop", "buy", 100.0, 99.0, 101.5, 103.0))
+    assert r_short.state.pending is None and r_short.ep.steps[-1]["extra"]["applied"] is False
+    # 2xATR stop + 3xATR TP1 (1.5R) satisfies all pack rules and is accepted
+    r_ok = run(E.BarDecision("place_stop", "buy", 100.0, 98.0, 103.0, 106.0))
+    assert r_ok.state.pending is not None
+    assert r_ok.state.pending.tp1 == pytest.approx(103.0)
+
+
+def test_dummy_decider_tp1_respects_active_pack_min_rr(monkeypatch):
+    from sim.dummy_decider import DummyDecider
+    import random
+    rng = random.Random(42)
+    rows = [(100.0, 101.0, 99.0, 100.0)] * 30 + [(100.0, 100.5, 98.5, 99.0)]
+    ctx = _bars(rows)
+    ctx["atr"] = 1.0
+    state = E.EpisodeState()
+    monkeypatch.setattr(C, "STRATEGY_PACK", "al-brooks-pa")
+    d0 = DummyDecider(rng).decide(ctx, state)
+    assert d0.action == "place_stop" and d0.side == "buy"
+    assert (d0.tp1 - d0.entry) / (d0.entry - d0.sl) == pytest.approx(1.3)
+    monkeypatch.setattr(C, "STRATEGY_PACK", "ict-smc")
+    d1 = DummyDecider(rng).decide(ctx, state)
+    assert d1.action == "place_stop" and d1.side == "buy"
+    risk = d1.entry - d1.sl
+    assert (d1.tp1 - d1.entry) / risk >= 1.5
+    assert d1.tp1 - d1.entry >= 2.0 - 1e-9
 
 
 def test_compare_packs_cli_end_to_end_offline(tmp_path, monkeypatch):
@@ -415,5 +570,6 @@ def test_compare_packs_cli_end_to_end_offline(tmp_path, monkeypatch):
     for comp in js["comparisons"]:
         assert set(("n_pairs", "delta_mean_R", "ci95_low", "ci95_high", "p_value",
                     "significant_95", "insufficient_samples", "test")).issubset(comp)
+        assert comp["n_pairs"] > 0
     # STRATEGY_PACK restored after compare_packs
     assert C.STRATEGY_PACK == "al-brooks-pa"

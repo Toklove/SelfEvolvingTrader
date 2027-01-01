@@ -1,5 +1,6 @@
 """Compact causal methodology-native structural signal detectors (closed bars only)."""
 from __future__ import annotations
+import numpy as np
 import pandas as pd
 _DIR_ZH = {"bullish": "看涨", "bearish": "看跌", "none": "无", "neutral": "中性"}
 def _cols(df):
@@ -8,12 +9,18 @@ def _cols(df):
     def col(*names):
         for n in names:
             if n in df.columns:
-                return pd.to_numeric(df[n], errors="coerce").fillna(0.0).to_numpy(float)
+                return pd.to_numeric(df[n], errors="coerce").to_numpy(float)
     o, h, l, c = col("open"), col("high"), col("low"), col("close")
     if h is None or l is None or c is None:
         return None
+    o = c if o is None else o
+    ok = np.isfinite(o) & np.isfinite(h) & np.isfinite(l) & np.isfinite(c)
+    if not np.all(np.isfinite([o[-1], h[-1], l[-1], c[-1]])) or int(ok.sum()) < 5:
+        return None
+    o, h, l, c = o[ok], h[ok], l[ok], c[ok]
     v = col("volume", "tick_volume", "quote_volume")
-    return (c if o is None else o), h, l, c, (c * 0.0 if v is None else v)
+    v = np.zeros_like(c) if v is None else np.where(np.isfinite(v[ok]) & (v[ok] > 0), v[ok], 0.0)
+    return o, h, l, c, v
 def detect_ict(df) -> dict:
     """3-bar FVG, liquidity sweep (wick + close back inside), BOS direction."""
     out = {"fvg": "none", "fvg_level": None, "sweep": "none", "sweep_level": None, "bos": "neutral"}

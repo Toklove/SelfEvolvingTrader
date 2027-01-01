@@ -2,6 +2,7 @@
 策略：开局取 warmup 的高低点当上下价；碰到下带挂买入突破单，碰到上带挂卖出突破单。
 """
 from __future__ import annotations
+import math
 import random
 import pandas as pd
 from .engine import ZonePlan, BarDecision, EpisodeState
@@ -10,6 +11,24 @@ from .engine import ZonePlan, BarDecision, EpisodeState
 class DummyDecider:
     def __init__(self, rng: random.Random):
         self.rng = rng
+
+    def _tp1_rr(self, ctx: pd.DataFrame, risk: float) -> float:
+        """Respect active pack hard hints (min_rr, min_tp1_atr); default stays 1.3R."""
+        from . import rules
+        hints = rules.active_rule_hints()
+        if not hints or risk <= 0:
+            return 1.3
+        rr = max(1.3, hints.get("min_rr", 0.0))
+        min_tp1_atr = hints.get("min_tp1_atr")
+        if min_tp1_atr:
+            if "atr" in ctx.columns:
+                bar_atr = float(ctx["atr"].iloc[-1])
+            else:
+                bar_atr = 0.0
+            if not math.isfinite(bar_atr) or bar_atr <= 0:
+                bar_atr = float(ctx["high"].iloc[-14:].max() - ctx["low"].iloc[-14:].min()) / 14 or 0.0
+            rr = max(rr, min_tp1_atr * bar_atr / risk)
+        return rr
 
     def plan(self, warmup: pd.DataFrame) -> ZonePlan:
         upper = float(warmup["high"].tail(50).max())
@@ -32,15 +51,17 @@ class DummyDecider:
             entry = recent_lo + atr
             sl = recent_lo - atr
             risk = entry - sl
+            rr = self._tp1_rr(ctx, risk)
             return BarDecision("place_stop", side="buy", entry=entry,
-                               sl=sl, tp1=entry + 1.3 * risk, tp2=entry + 3 * risk,
+                               sl=sl, tp1=entry + rr * risk, tp2=entry + max(3.0, rr) * risk,
                                reason="近期低点上方挂买入突破单", cycle="震荡区间")
         if recent_hi - close < (recent_hi - recent_lo) * 0.35:
             entry = recent_hi - atr
             sl = recent_hi + atr
             risk = sl - entry
+            rr = self._tp1_rr(ctx, risk)
             return BarDecision("place_stop", side="sell", entry=entry,
-                               sl=sl, tp1=entry - 1.3 * risk, tp2=entry - 3 * risk,
+                               sl=sl, tp1=entry - rr * risk, tp2=entry - max(3.0, rr) * risk,
                                reason="近期高点下方挂卖出突破单", cycle="震荡区间")
         return BarDecision("hold", reason="区间中部不动")
 

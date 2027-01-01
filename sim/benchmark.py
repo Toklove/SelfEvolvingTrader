@@ -220,7 +220,7 @@ def paired_comparison_stats(base_episodes: list[dict[str, Any]],
         "candidate": candidate_label,
         "n": n,
         "n_pairs": n,
-        "delta_mean_R": round(delta_mean, 6),
+        "delta_mean_R": None if n == 0 else round(delta_mean, 6),
         "ci95_low": None if ci_low is None else round(ci_low, 6),
         "ci95_high": None if ci_high is None else round(ci_high, 6),
         "p_value": None if p_value is None else round(p_value, 6),
@@ -341,17 +341,23 @@ def format_markdown_table(
                                         base_label=series_list[0].label,
                                         candidate_label=series_list[1].label)
         lines.append("")
+        delta_txt = ("N/A" if stats.get("n_pairs", stats["n"]) == 0 or stats["delta_mean_R"] is None
+                     else f"{stats['delta_mean_R']:+.4f}R")
         lines.append(
             f"- Paired A/B comparison ({stats['candidate']} − {stats['baseline']}): "
-            f"`n_pairs`={stats['n']}, `delta_mean_R`={stats['delta_mean_R']:+.4f}R"
+            f"`n_pairs`={stats['n']}, `delta_mean_R`={delta_txt}"
         )
         if stats["ci95_low"] is not None and stats["ci95_high"] is not None:
             lines.append(
                 f"- Paired bootstrap 95% CI: `ci95_low`={stats['ci95_low']:+.4f}R, "
                 f"`ci95_high`={stats['ci95_high']:+.4f}R"
             )
+        elif stats.get("n_pairs", stats["n"]) == 0:
+            lines.append("- Paired bootstrap 95% CI: `ci95_low`=N/A, `ci95_high`=N/A")
         if stats["p_value"] is not None:
             lines.append(f"- Two-sided paired sign/permutation test `p_value`={stats['p_value']:.4f}")
+        elif stats.get("n_pairs", stats["n"]) == 0:
+            lines.append("- Two-sided paired sign/permutation test `p_value`=N/A")
         if stats["insufficient_samples"]:
             lines.append("- `insufficient_samples`: true (n < 5) — treat delta R and significance as exploratory")
         lines.append(
@@ -534,6 +540,17 @@ def _parse_pack_ids(raw: Any) -> list[str]:
     return ids
 
 
+def _validate_pack_ids(ids: list[str]) -> None:
+    from . import packs as PACKS
+    valid = PACKS.pack_ids()
+    unknown = [pid for pid in ids if PACKS.load_strategy_pack(pid) is None]
+    if unknown:
+        raise ValueError(
+            f"Unknown strategy pack id(s): {', '.join(unknown)}. "
+            f"Valid pack IDs: {', '.join(valid)}"
+        )
+
+
 def compare_packs(
     pack_ids: list[str] | str,
     base_df: Any = None,
@@ -566,6 +583,7 @@ def compare_packs(
     ids = _parse_pack_ids(pack_ids)
     if len(ids) < 2:
         raise ValueError("compare_packs requires at least two distinct pack ids")
+    _validate_pack_ids(ids)
     run_seeds = list(seeds) if seeds else [int(seed)]
     injected = episodes_by_pack or {}
     series_list: list[BenchmarkSeries] = []
@@ -641,11 +659,16 @@ def format_compare_packs_markdown(
         cand = by_label.get(c["candidate"])
         amb_count = int(cand.summary.get("ambiguous_bar_count", 0) or 0) if cand else 0
         amb_rate = float(cand.summary.get("ambiguous_bar_rate", 0.0) or 0.0) if cand else 0.0
-        ci_lo = "—" if c["ci95_low"] is None else f"{c['ci95_low']:+.4f}R"
-        ci_hi = "—" if c["ci95_high"] is None else f"{c['ci95_high']:+.4f}R"
-        pval = "—" if c["p_value"] is None else f"{c['p_value']:.4f}"
+        zero = int(c.get("n_pairs") or 0) == 0
+        if zero:
+            delta_txt = ci_lo = ci_hi = pval = "N/A"
+        else:
+            delta_txt = "N/A" if c["delta_mean_R"] is None else f"{c['delta_mean_R']:+.4f}R"
+            ci_lo = "—" if c["ci95_low"] is None else f"{c['ci95_low']:+.4f}R"
+            ci_hi = "—" if c["ci95_high"] is None else f"{c['ci95_high']:+.4f}R"
+            pval = "N/A" if c["p_value"] is None else f"{c['p_value']:.4f}"
         lines.append(
-            f"| **{c['candidate']}** | {c['n_pairs']} | {c['delta_mean_R']:+.4f}R "
+            f"| **{c['candidate']}** | {c['n_pairs']} | {delta_txt} "
             f"| {ci_lo} | {ci_hi} | {pval} | {str(bool(c['significant_95'])).lower()} "
             f"| {amb_count} ({amb_rate * 100:.1f}%) |"
         )
@@ -698,11 +721,8 @@ def write_compare_packs_artifacts(
         "statistics": {"baseline": series_list[0].label if series_list else None,
                        "comparisons": comparisons},
     }
-    if comparisons:
-        first = comparisons[0]
-        for key in ("delta_mean_R", "ci95_low", "ci95_high", "p_value",
-                    "significant_95", "insufficient_samples", "n_pairs"):
-            payload[key] = first[key]
+    if len(comparisons) == 1:
+        payload["comparison"] = dict(comparisons[0])
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"markdown": md_path, "svg": svg_path, "json": json_path}
 
@@ -770,6 +790,10 @@ def main(argv: list[str] | None = None) -> int:
         pack_ids = _parse_pack_ids(args.compare_packs)
         if len(pack_ids) < 2:
             raise SystemExit("--compare-packs requires at least two distinct pack IDs")
+        try:
+            _validate_pack_ids(pack_ids)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
         high_iv = C.TF_PAIR[args.interval]
         base_path = args.base_path or data_file_path(args.symbol, args.interval, args.source)
         high_path = args.high_path or data_file_path(args.symbol, high_iv, args.source)

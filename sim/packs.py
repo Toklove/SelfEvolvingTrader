@@ -290,7 +290,7 @@ class StrategyPack:
         return str(self.rule_hints.get(key) or "").strip()
 
     def preferred_rr(self) -> float | None:
-        val = self.rule_hints.get("preferred_rr")
+        val = self.rule_hint("preferred_rr")
         try:
             return float(val) if val is not None else None
         except (TypeError, ValueError):
@@ -302,8 +302,9 @@ class StrategyPack:
         raw = self.rule_hints.get(key)
         if bounds is not None:
             val = _bounded_number(raw, *bounds)
-            if val is not None:
-                return val
+            return val if val is not None else default
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return default
         return default if raw is None else raw
 
     def to_dict(self) -> dict[str, Any]:

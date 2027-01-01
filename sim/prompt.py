@@ -312,6 +312,11 @@ def _pack_prompt_block(sp, eff: str, *, cycle: str | None = None) -> str:
         rr = sp.preferred_rr()
         if rr is not None:
             lines.append(f"Preferred R:R reference: {rr:g} (engine risk rules still apply).")
+        hard = [f"{label}={val:g}" for key, label in (
+            ("min_rr", "min R:R"), ("min_tp1_atr", "min TP1 ATR"), ("max_stop_atr", "max stop ATR"))
+            if (val := sp.rule_hint(key)) is not None]
+        if hard:
+            lines.append("Engine-enforced pack rules: " + ", ".join(hard) + ".")
         if style:
             lines.append(f"Style notes: {style}")
         return "\n".join(lines)
@@ -338,6 +343,11 @@ def _pack_prompt_block(sp, eff: str, *, cycle: str | None = None) -> str:
     rr = sp.preferred_rr()
     if rr is not None:
         lines.append(f"参考盈亏比偏好：{rr:g}（仍需遵守程序风控规则）。")
+    hard = [f"{label}={val:g}" for key, label in (
+        ("min_rr", "最小盈亏比"), ("min_tp1_atr", "TP1 最小 ATR"), ("max_stop_atr", "止损最大 ATR"))
+        if (val := sp.rule_hint(key)) is not None]
+    if hard:
+        lines.append("程序强制执行的本流派规则：" + "，".join(hard) + "。")
     if style:
         lines.append(f"风格要点：{style}")
     return "\n".join(lines)
