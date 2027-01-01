@@ -247,3 +247,50 @@ def test_report_integration_sqlite_and_direct_json(tmp_path, monkeypatch):
     summary = REPORT.summarize_episodes(loaded, include_cards=False)
     assert summary["episodes_total"] == 2
     assert summary["total_net_R"] == 2.0
+
+
+def test_new_json_after_db_populated_is_visible_to_store_and_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "EPISODES_DIR", tmp_path / "episodes")
+    monkeypatch.setattr(C, "EPISODES_CSV", tmp_path / "episodes.csv")
+    monkeypatch.setattr(C, "EPISODE_STORAGE", "sqlite")
+    STORE.save_episode(_episode_obj("ep_0001"), {"model": "test-model"})
+    db = tmp_path / "episodes" / "episodes.db"
+    assert len(SQ.list_episodes(db)) == 1
+    # Drop a fresh JSON file after episodes.db already has rows.
+    (tmp_path / "episodes" / "ep_9999.json").write_text(
+        json.dumps(_ep("ep_9999", net_R=3.5)), encoding="utf-8")
+    store_ids = [e["episode_id"] for e in STORE.load_episodes_index()]
+    assert "ep_0001" in store_ids and "ep_9999" in store_ids
+    report_ids = [e["episode_id"] for e in REPORT.load_episodes(tmp_path / "episodes")]
+    assert "ep_0001" in report_ids and "ep_9999" in report_ids
+    assert {e["episode_id"] for e in SQ.list_episodes(db)} == {"ep_0001", "ep_9999"}
+
+
+def test_next_episode_id_uses_sqlite_after_json_deleted(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "EPISODES_DIR", tmp_path / "episodes")
+    monkeypatch.setattr(C, "EPISODES_CSV", tmp_path / "episodes.csv")
+    monkeypatch.setattr(C, "EPISODE_STORAGE", "sqlite")
+    STORE.save_episode(_episode_obj("ep_0001"), {"model": "test-model"})
+    STORE.save_episode(_episode_obj("ep_0002"), {"model": "test-model"})
+    for path in (tmp_path / "episodes").glob("ep_*.json"):
+        path.unlink()
+    assert STORE.next_episode_id() == "ep_0003"
+
+
+def test_corrupt_db_falls_back_to_json_and_save_does_not_crash(tmp_path, monkeypatch):
+    episodes_dir = tmp_path / "episodes"
+    episodes_dir.mkdir()
+    monkeypatch.setattr(C, "EPISODES_DIR", episodes_dir)
+    monkeypatch.setattr(C, "EPISODES_CSV", tmp_path / "episodes.csv")
+    monkeypatch.setattr(C, "EPISODE_STORAGE", "sqlite")
+    (episodes_dir / "ep_0001.json").write_text(json.dumps(_ep("ep_0001")), encoding="utf-8")
+    (episodes_dir / "episodes.db").write_bytes(b"not a sqlite database, corrupted bytes")
+    indexed = STORE.load_episodes_index()
+    assert [e["episode_id"] for e in indexed] == ["ep_0001"]
+    loaded = REPORT.load_episodes(episodes_dir)
+    assert [e["episode_id"] for e in loaded] == ["ep_0001"]
+    # Saving with a corrupt DB still writes JSON + CSV without raising.
+    out_path = STORE.save_episode(_episode_obj("ep_0002"), {"model": "test-model"})
+    assert out_path.is_file()
+    assert (tmp_path / "episodes.csv").is_file()
+    assert STORE.next_episode_id() == "ep_0003"

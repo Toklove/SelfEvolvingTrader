@@ -26,8 +26,8 @@ _UPSERT = (f"INSERT INTO episodes ({', '.join(_COLS)}) VALUES ({', '.join('?' fo
 
 
 def _db_path(db_path) -> Path:
-    path = Path(db_path)
-    return path / "episodes.db" if (path.is_dir() or not path.suffix) else path
+    p = Path(db_path)
+    return p / "episodes.db" if (p.is_dir() or not p.suffix) else p
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -202,7 +202,9 @@ def migrate_json_dir(db_path, episodes_dir):
     stats = {"imported": 0, "skipped": 0, "errors": 0, "total": 0}
     with _WRITE_LOCK, closing(_connect(path)) as conn:
         _prepare(conn)
+        known = {r[0] for r in conn.execute("SELECT episode_id FROM episodes")}
         for file_path in (sorted(folder.glob("*.json")) if folder.is_dir() else []):
+            if file_path.stem in known: stats["skipped"] += 1; stats["total"] += 1; continue
             try:
                 episode = json.loads(file_path.read_text(encoding="utf-8-sig"))
                 if not isinstance(episode, dict): raise ValueError("episode json must be an object")
@@ -212,8 +214,7 @@ def migrate_json_dir(db_path, episodes_dir):
             if not row["episode_id"]:
                 stats["errors"] += 1; continue
             stats["total"] += 1
-            if conn.execute("SELECT 1 FROM episodes WHERE episode_id = ?", (row["episode_id"],)).fetchone():
-                stats["skipped"] += 1; continue
-            conn.execute(_UPSERT, tuple(row[c] for c in _COLS)); stats["imported"] += 1
+            if row["episode_id"] in known: stats["skipped"] += 1; continue
+            conn.execute(_UPSERT, tuple(row[c] for c in _COLS)); known.add(row["episode_id"]); stats["imported"] += 1
         conn.commit()
     return stats

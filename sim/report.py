@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
+import sqlite3
 import statistics
 
 from . import cards as CARDS
@@ -278,11 +279,12 @@ def load_episodes(ep_dir: Path | None = None, *, include_live: bool = False) -> 
         use_db = db_path.is_file() and getattr(C, "EPISODE_STORAGE", "sqlite").strip().lower() != "files"
         if use_db:
             try:
+                SQ.migrate_json_dir(db_path, folder)
                 indexed = SQ.list_episodes(db_path)
                 if indexed:
                     out.extend(indexed)
                     continue
-            except Exception:
+            except (OSError, ValueError, sqlite3.Error):
                 pass
         for p in sorted(folder.glob(pattern)):
             try:

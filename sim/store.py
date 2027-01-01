@@ -11,6 +11,7 @@ import datetime as dt
 import io
 import json
 import os
+import sqlite3
 import threading
 from pathlib import Path
 from . import config as C
@@ -37,7 +38,7 @@ def _sync_sqlite_json(episode_id: str) -> None:
         return
     try:
         SQ.upsert_episode(_db_path(), json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+    except (OSError, ValueError, sqlite3.Error):
         pass
 
 
@@ -106,7 +107,10 @@ def save_episode(ep: Episode, extra_meta: dict | None = None) -> Path:
     path = C.EPISODES_DIR / f"{ep.episode_id}.json"
     _atomic_write_text(path, json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
     if _sqlite_enabled():
-        SQ.upsert_episode(_db_path(), d)
+        try:
+            SQ.upsert_episode(_db_path(), d)
+        except (OSError, sqlite3.Error):
+            pass
     append_csv(ep, extra_meta)
     return path
 
@@ -177,13 +181,14 @@ def load_episodes_index(
     folder = Path(episodes_dir or C.EPISODES_DIR)
     if _sqlite_enabled():
         db_path = _db_path(folder)
-        has_db_rows = SQ.list_episodes(db_path, limit=1)
-        if not has_db_rows and folder.is_dir() and any(folder.glob("*.json")):
+        try:
             SQ.migrate_json_dir(db_path, folder)
-        return SQ.list_episodes(
-            db_path, symbol=symbol, regime=regime, strategy_pack=strategy_pack,
-            is_train=is_train, limit=limit,
-        )
+            return SQ.list_episodes(
+                db_path, symbol=symbol, regime=regime, strategy_pack=strategy_pack,
+                is_train=is_train, limit=limit,
+            )
+        except (OSError, sqlite3.Error):
+            pass
     out = []
     for path in sorted(folder.glob("ep_*.json")) if folder.is_dir() else []:
         try:
@@ -209,5 +214,14 @@ def next_episode_id() -> str:
             nums.append(int(p.stem.split("_")[1]))
         except (IndexError, ValueError):
             pass
+    db_path = _db_path()
+    if _sqlite_enabled() and db_path.is_file():
+        for ep in SQ.list_episodes(db_path):
+            eid = str(ep.get("episode_id", ""))
+            if eid.startswith("ep_"):
+                try:
+                    nums.append(int(eid.split("_")[1]))
+                except (IndexError, ValueError):
+                    pass
     nxt = (max(nums) + 1) if nums else 1
     return f"ep_{nxt:04d}"
