@@ -758,7 +758,13 @@ class EpisodeRunner:
             return False
         st = self.state
         before = deepcopy(st)
-        _apply_decision(dec, st)
+        try:
+            bar_atr = float(bar.get("atr"))
+        except (TypeError, ValueError):
+            bar_atr = float(self.atr or 0.0)
+        if not math.isfinite(bar_atr) or bar_atr <= 0:
+            bar_atr = float(self.atr or 0.0)
+        _apply_decision(dec, st, atr=bar_atr if math.isfinite(bar_atr) and bar_atr > 0 else None)
         # 每根用 AI 重判的支撑/阻力更新区间带（只更新显示参考，不动已有挂单/持仓）。
         self._update_zone(dec, bar)
         trace = getattr(self.decider, "last_trace", None)
@@ -842,12 +848,12 @@ def _rezone(df, decider, j, prev_atr):
     return new_plan, upper_band, lower_band, new_atr
 
 
-def _apply_decision(dec: BarDecision, state: EpisodeState):
+def _apply_decision(dec: BarDecision, state: EpisodeState, *, atr: float | None = None):
     from . import rules
     a = dec.action
     if a in ("place_stop", "place_limit") and state.position is None:
         try:
-            sl, tp1, tp2 = rules.enforce(dec.side, dec.entry, dec.sl, dec.tp1, dec.tp2)
+            sl, tp1, tp2 = rules.enforce(dec.side, dec.entry, dec.sl, dec.tp1, dec.tp2, atr=atr)
         except rules.RuleError:
             return  # 非法下单 -> 当作不动
         dec.sl, dec.tp1, dec.tp2 = sl, tp1, tp2  # 回写，便于落盘记录修正后的值

@@ -264,6 +264,14 @@ def _active_pack(pack: str | None = None):
     return eff_pack, PACKS.load_strategy_pack(eff_pack)
 
 
+def _native_signal_block(pack_id: str, df, lang: str) -> str:
+    """Compact methodology-native structural signals; empty for default/unknown packs."""
+    if pack_id == "al-brooks-pa" or df is None or len(df) == 0:
+        return ""
+    from . import pack_signals as PS
+    return PS.format_pack_signals(pack_id, df, lang)
+
+
 def _role_with_article(sp) -> str:
     role = sp.role("en").strip()
     low = role.lower()
@@ -304,6 +312,11 @@ def _pack_prompt_block(sp, eff: str, *, cycle: str | None = None) -> str:
         rr = sp.preferred_rr()
         if rr is not None:
             lines.append(f"Preferred R:R reference: {rr:g} (engine risk rules still apply).")
+        hard = [f"{label}={val:g}" for key, label in (
+            ("min_rr", "min R:R"), ("min_tp1_atr", "min TP1 ATR"), ("max_stop_atr", "max stop ATR"))
+            if (val := sp.rule_hint(key)) is not None]
+        if hard:
+            lines.append("Engine-enforced pack rules: " + ", ".join(hard) + ".")
         if style:
             lines.append(f"Style notes: {style}")
         return "\n".join(lines)
@@ -330,6 +343,11 @@ def _pack_prompt_block(sp, eff: str, *, cycle: str | None = None) -> str:
     rr = sp.preferred_rr()
     if rr is not None:
         lines.append(f"参考盈亏比偏好：{rr:g}（仍需遵守程序风控规则）。")
+    hard = [f"{label}={val:g}" for key, label in (
+        ("min_rr", "最小盈亏比"), ("min_tp1_atr", "TP1 最小 ATR"), ("max_stop_atr", "止损最大 ATR"))
+        if (val := sp.rule_hint(key)) is not None]
+    if hard:
+        lines.append("程序强制执行的本流派规则：" + "，".join(hard) + "。")
     if style:
         lines.append(f"风格要点：{style}")
     return "\n".join(lines)
@@ -503,6 +521,9 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
             pv_txt = cvd_pivots_text(warmup, C.CONTEXT_BARS, lang="en")
             if pv_txt:
                 parts.append(f"[Primary {base} Recent Swings vs. CVD (indices match table below — reference only)]\n" + pv_txt)
+        sig_txt = _native_signal_block(eff_pack, warmup, "en")
+        if sig_txt:
+            parts.append(sig_txt)
         parts.append(f"[Primary Timeframe {base} (0 = latest)]\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow, lang="en"))
         return system, "\n\n".join(parts)
 
@@ -529,6 +550,9 @@ def build_plan_prompt(warmup: pd.DataFrame, min_gap: float = 0.0,
         pv_txt = cvd_pivots_text(warmup, C.CONTEXT_BARS, lang="zh")
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
+    sig_txt = _native_signal_block(eff_pack, warmup, "zh")
+    if sig_txt:
+        parts.append(sig_txt)
     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(warmup, C.CONTEXT_BARS, include_flow=include_flow, lang="zh"))
     return system, "\n\n".join(parts)
 
@@ -712,6 +736,9 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
             pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS, lang="en")
             if pv_txt:
                 parts.append(f"[Primary {base} Recent Swings vs. CVD (indices match table below — reference only)]\n" + pv_txt)
+        sig_txt = _native_signal_block(eff_pack, ctx, "en")
+        if sig_txt:
+            parts.append(sig_txt)
         parts.append(f"[Primary Timeframe {base} (0 = latest)]\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow, lang="en"))
         return system, "\n\n".join(parts)
 
@@ -751,6 +778,9 @@ def build_decide_prompt(ctx: pd.DataFrame, state_text: str, cycle: str,
         pv_txt = cvd_pivots_text(ctx, C.CONTEXT_BARS, lang="zh")
         if pv_txt:
             parts.append(f"【当前周期 {base} 近期波段与 CVD 对照（序号与下方 K 线一致，参考，不是规则）】\n" + pv_txt)
+    sig_txt = _native_signal_block(eff_pack, ctx, "zh")
+    if sig_txt:
+        parts.append(sig_txt)
     parts.append(f"【当前周期 {base}（0=最新）】\n" + bars_to_text(ctx, C.CONTEXT_BARS, include_flow=include_flow, lang="zh"))
     user = "\n\n".join(parts)
     return system, user

@@ -53,6 +53,9 @@
   },
   "rule_hints": {
     "preferred_rr": 1.5,
+    "min_rr": 1.5,
+    "min_tp1_atr": 2.0,
+    "max_stop_atr": 2.5,
     "style_notes_en": "Respect effort-versus-result volume/CVD clues at range boundaries; demand confirmation before fading a Spring or UTAD.",
     "style_notes_zh": "重视区间边界的努力与结果量价/CVD 线索；Spring 或 UTAD 必须确认收回后才顺势介入。"
   }
