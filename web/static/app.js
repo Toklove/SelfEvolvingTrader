@@ -1838,12 +1838,12 @@
               <input class="txt w" id="exLiveSec" type="password" autocomplete="off" placeholder="${CFG.exec && CFG.exec.live_configured ? esc(T("ph_configured_keep")) : esc(T("ph_live_sec"))}"></div>
           </div>
         </details>
-        <div class="set-row settings-actions" style="flex-wrap:wrap;gap:6px;margin-top:8px">
+        <div class="set-row settings-actions exec-actions">
           <button type="button" class="icon-btn" id="exTestBtn">${T("btn_ex_test")}</button>
           <button type="button" class="icon-btn" id="exRefreshBtn">${T("btn_ex_refresh")}</button>
           <button type="button" class="icon-btn" id="exReconcileBtn">${T("btn_ex_reconcile_now")}</button>
           <button type="button" class="icon-btn exec-ack" id="exAckHaltBtn" hidden>${T("btn_ex_ack_halt")}</button>
-          <button type="button" class="icon-btn" id="exSaveBtn" style="margin-left:auto">${T("btn_ex_save")}</button>
+          <button type="button" class="icon-btn" id="exSaveBtn">${T("btn_ex_save")}</button>
         </div>
         <div class="set-hint" id="exMsg" role="status" hidden></div>
         <div id="exStatusBox" class="exec-status-box">${T("ex_loading")}</div>
@@ -2514,9 +2514,12 @@
       btn.innerHTML = `<span class="c-sel-lbl"></span><svg class="c-sel-chev" viewBox="0 0 12 12"><path d="M2.5 4.2 6 7.8l3.5-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
       wrap.appendChild(btn);
 
+      const lbl = btn.querySelector(".c-sel-lbl");
       const sync = () => {
         const opt = sel.selectedOptions && sel.selectedOptions[0];
-        btn.querySelector(".c-sel-lbl").textContent = opt ? opt.textContent : (sel.value || "—");
+        const text = opt ? opt.textContent : (sel.value || "—");
+        lbl.textContent = text;
+        btn.title = text;
         btn.disabled = sel.disabled;
       };
       sel._cSelWrap = wrap;
