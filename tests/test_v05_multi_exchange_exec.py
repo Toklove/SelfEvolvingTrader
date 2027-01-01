@@ -1046,3 +1046,62 @@ def test_clear_binance_keys_clears_prefixed_aliases(tmp_path):
     bridge.set_config({"clear_testnet_keys": True})
     assert bridge._creds_for(bridge._cfg, "binance", "testnet") == ("", "", "")
     assert bridge.get_config()["testnet_configured"] is False
+
+
+def test_okx_decimal_ctval_no_float_truncation_and_crossed_param():
+    # Exact IEEE-754 trap: 0.35 * 0.01 = 0.0034999999999999996 -> must round-trip to 0.35, NOT 0.34!
+    fake = FakeOKX(ct_val=0.01, lot_sz="0.01", min_sz="0.01")
+    fake.position_qty = 0.0035  # 0.35 contracts * 0.01 ctVal
+    adapter = OKXPerpAdapter(
+        mode="testnet", api_key="k", api_secret="s", passphrase="p",
+        client=fake.client(),
+    )
+    pos = adapter.get_position("BTCUSDT")
+    assert pos.qty == pytest.approx(0.0035, abs=1e-12)
+    ord_res = adapter.place_order(
+        symbol="BTCUSDT", side="sell", order_type="STOP_MARKET",
+        qty=pos.qty, stop_price=90000.0, reduce_only=True,
+        client_order_id="SET_SL_123", margin_type="CROSSED",
+    )
+    assert ord_res.qty == pytest.approx(0.0035, abs=1e-12)
+    algo = next(iter(fake.algos.values()))
+    assert algo["sz"] == "0.35"
+    # Verify place_order direct margin_type="CROSSED" maps to "cross"
+    algo_call = [body for m, p, body in fake.calls if p == "/api/v5/trade/order-algo"][-1]
+    assert algo_call["tdMode"] == "cross"
+
+
+def test_emergency_close_recovery_fails_closed_when_flat_verify_errors(tmp_path, monkeypatch):
+    fake = FakeBybit(last_price=1520.0)
+    bridge, adapter = make_bybit_bridge(tmp_path, fake, close_retry_attempts=2)
+    fake.position_qty = 0.195
+    bridge.sync_transition(**sync_kwargs("bybit", current_position=buy_position()))
+    assert any(o["orderLinkId"].startswith("SET_SL_") for o in fake.orders.values())
+
+    seen_cids: list[str] = []
+    pos_calls = {"n": 0}
+    orig_get_pos = adapter.get_position
+
+    def flaky_get_pos(sym):
+        pos_calls["n"] += 1
+        # Odd calls (pre-close check) return open position; even calls (post-recovery verify) error!
+        if pos_calls["n"] % 2 == 0:
+            raise RuntimeError("transient position endpoint outage")
+        return orig_get_pos(sym)
+
+    def flaky_place(**kwargs):
+        seen_cids.append(kwargs.get("client_order_id") or "")
+        raise RuntimeError("timeout after submit")
+
+    monkeypatch.setattr(adapter, "get_position", flaky_get_pos)
+    monkeypatch.setattr(adapter, "place_order", flaky_place)
+    monkeypatch.setattr(bridge, "_query_order_by_cid", lambda *a, **kw: {"orderId": "x", "status": "NEW"})
+
+    res = bridge.emergency_close("ETHUSDT")
+    assert res["ok"] is False
+    assert res["safety_halted"] is True
+    assert res["safety_halt_reason"] == "kill_switch_close_failed"
+    # ClientOrderId rotated on retry after found order could not be verified flat
+    assert len(seen_cids) == 2 and len(set(seen_cids)) == 2
+    # Protective SL preserved!
+    assert any(o["orderLinkId"].startswith("SET_SL_") for o in fake.orders.values())

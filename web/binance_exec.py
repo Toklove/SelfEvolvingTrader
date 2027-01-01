@@ -1277,9 +1277,11 @@ class ExecutionBridge:
                             return {"ok": True, "closed_qty": closed_qty, "detail": "recovered_by_query",
                                     "result": found, "attempts": attempt, "client_order_id": cid}
                         last_exc = ExecutionError(f"反查平仓后仍有残余持仓 {rem_qty}")
-                    except Exception:
-                        return {"ok": True, "closed_qty": closed_qty, "detail": "recovered_by_query",
-                                "result": found, "attempts": attempt, "client_order_id": cid}
+                        cid = self._tag(tag)
+                    except Exception as ver_exc:
+                        # 无法核验交易所是否已空仓时必须 fail-closed，绝不能误判成功而撤掉保护性止损
+                        last_exc = ExecutionError(f"反查平仓订单后核验持仓失败: {ver_exc}")
+                        cid = self._tag(tag)
                 _LOG.error("紧急平仓失败 (%s reason=%s 第 %d/%d 次, cid=%s): %s",
                            sym, reason, attempt, attempts, cid, exc)
                 self._audit("emergency_close_retry", sym, ok=False,

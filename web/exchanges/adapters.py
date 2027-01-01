@@ -29,6 +29,7 @@ from .base import (
     okx_client_order_id,
     quantize_price_str,
     quantize_qty_tuple,
+    quantize_step,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -388,17 +389,27 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                 f"OKX unsupported non-USDT/inverse contract {inst} "
                 f"(ctType={ct_type}, settleCcy={settle or '-'})"
             )
-        ct_val = _num(row.get("ctVal"), 0.0)
-        if ct_val <= 0:
+        ct_val_str = str(row.get("ctVal") or "").strip()
+        try:
+            ct_val_dec = Decimal(ct_val_str) if ct_val_str else Decimal("0")
+        except Exception:
+            ct_val_dec = Decimal("0")
+        if ct_val_dec <= 0:
             raise ExchangeError(f"OKX invalid/missing ctVal for {inst}")
         lot_sz = str(row.get("lotSz") or "1")
-        min_sz = _num(row.get("minSz"), _num(lot_sz, 1.0))
+        min_sz_str = str(row.get("minSz") or lot_sz)
+        try:
+            min_sz_dec = Decimal(min_sz_str)
+        except Exception:
+            min_sz_dec = Decimal(lot_sz)
         meta = {
             "instId": inst,
-            "ctVal": ct_val,
+            "ctVal": float(ct_val_dec),
+            "ctValDec": ct_val_dec,
             "ctValCcy": str(row.get("ctValCcy") or "").upper(),
             "lotSz": lot_sz,
-            "minSz": min_sz,
+            "minSz": float(min_sz_dec),
+            "minSzDec": min_sz_dec,
             "tickSz": str(row.get("tickSz") or "0.01"),
         }
         self._inst_cache[inst] = meta
@@ -406,9 +417,10 @@ class OKXPerpAdapter(_PerpAdapterCommon):
 
     def _base_to_contracts(self, inst: str, base_qty: float) -> tuple[Decimal, str, dict[str, Any]]:
         meta = self._instrument_meta(inst)
-        raw_ct = Decimal(str(base_qty)) / Decimal(str(meta["ctVal"]))
-        ct_dec, ct_str = quantize_qty_tuple(float(raw_ct), meta["lotSz"])
-        if float(ct_dec) < float(meta["minSz"]) or ct_dec <= 0:
+        raw_ct = Decimal(str(base_qty)) / meta["ctValDec"]
+        ct_dec = quantize_step(raw_ct, meta["lotSz"])
+        ct_str = format_decimal(ct_dec)
+        if ct_dec < meta["minSzDec"] or ct_dec <= 0:
             raise ExchangeError(
                 f"OKX contract size {ct_str} below minSz {meta['minSz']} "
                 f"for {inst} (base_qty={base_qty}, ctVal={meta['ctVal']})"
@@ -421,13 +433,18 @@ class OKXPerpAdapter(_PerpAdapterCommon):
         if not rows:
             return NormalizedPosition(self.exchange_id, inst, "flat", 0.0, 0.0, 0.0)
         p = rows[0]
-        raw_ct = float(p.get("pos", 0.0) or 0.0)
-        side = "buy" if raw_ct > 0 else ("sell" if raw_ct < 0 else "flat")
-        ct_val = 1.0
-        if abs(raw_ct) > 0:
-            ct_val = float(self._instrument_meta(inst)["ctVal"])
+        raw_pos_str = str(p.get("pos") or "0").strip()
+        try:
+            raw_ct_dec = Decimal(raw_pos_str)
+        except Exception:
+            raw_ct_dec = Decimal("0")
+        side = "buy" if raw_ct_dec > 0 else ("sell" if raw_ct_dec < 0 else "flat")
+        qty_dec = Decimal("0")
+        if raw_ct_dec != 0:
+            meta = self._instrument_meta(inst)
+            qty_dec = abs(raw_ct_dec) * meta["ctValDec"]
         return NormalizedPosition(
-            exchange=self.exchange_id, symbol=inst, side=side, qty=abs(raw_ct) * ct_val,
+            exchange=self.exchange_id, symbol=inst, side=side, qty=float(qty_dec),
             entry_price=float(p.get("avgPx", 0.0) or 0.0),
             unrealized_pnl=float(p.get("upl", 0.0) or 0.0),
         )
@@ -437,15 +454,16 @@ class OKXPerpAdapter(_PerpAdapterCommon):
         if inst in self._filters_cache:
             return self._filters_cache[inst]
         meta = self._instrument_meta(inst)
-        step_base = (Decimal(str(meta["lotSz"])) * Decimal(str(meta["ctVal"]))).normalize()
+        step_base = (Decimal(str(meta["lotSz"])) * meta["ctValDec"]).normalize()
+        min_qty_base = (meta["minSzDec"] * meta["ctValDec"]).normalize()
         flt = default_symbol_filters(
             inst,
             tickSize=meta["tickSz"],
             stepSize=format_decimal(step_base),
-            minQty=float(meta["minSz"]) * float(meta["ctVal"]),
-            ctVal=float(meta["ctVal"]),
+            minQty=float(min_qty_base),
+            ctVal=float(meta["ctValDec"]),
             lotSz=meta["lotSz"],
-            minSz=float(meta["minSz"]),
+            minSz=float(meta["minSzDec"]),
         )
         self._filters_cache[inst] = flt
         return flt
@@ -459,10 +477,10 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                                    margin_type: str = "ISOLATED") -> None:
         inst = normalize_perp_symbol(symbol, self.exchange_id)
         mgn = "isolated" if str(margin_type).upper() == "ISOLATED" else "cross"
-        self._margin_mode = mgn
         self._request("POST", "/api/v5/account/set-leverage", {
             "instId": inst, "lever": str(int(leverage)), "mgnMode": mgn,
         })
+        self._margin_mode = mgn
 
     def place_order(self, *, symbol: str, side: str, order_type: str, qty: float,
                     price: float | None = None, reduce_only: bool = False,
@@ -475,11 +493,11 @@ class OKXPerpAdapter(_PerpAdapterCommon):
         ot = str(order_type or "").upper()
         cid = okx_client_order_id(client_order_id)
         td_mode = (
-            ("cross" if str(margin_type).strip().lower() == "cross" else "isolated")
+            ("cross" if str(margin_type).strip().lower() in ("cross", "crossed") else "isolated")
             if margin_type else self._margin_mode
         )
         ct_dec, ct_str, meta = self._base_to_contracts(inst, qty)
-        base_qty_eff = float(ct_dec) * float(meta["ctVal"])
+        base_qty_eff = float(ct_dec * meta["ctValDec"])
         is_cond = ot in ("STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "CONDITIONAL")
         if is_cond:
             trigger = stop_price if stop_price is not None else price
