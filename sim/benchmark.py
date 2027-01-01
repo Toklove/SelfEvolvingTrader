@@ -524,6 +524,189 @@ def write_benchmark_artifacts(
     return {"markdown": md_path, "svg": svg_path, "json": json_path}
 
 
+def _parse_pack_ids(raw: Any) -> list[str]:
+    parts = re.split(r"[,\s]+", str(raw).strip()) if isinstance(raw, str) else [str(x) for x in raw]
+    ids: list[str] = []
+    for part in parts:
+        pid = str(part).strip().lower()
+        if pid and pid not in ids:
+            ids.append(pid)
+    return ids
+
+
+def compare_packs(
+    pack_ids: list[str] | str,
+    base_df: Any = None,
+    high_df: Any = None,
+    *,
+    episodes_by_pack: dict[str, list[dict[str, Any]]] | None = None,
+    seeds: list[int] | None = None,
+    seed: int = 42,
+    n_episodes: int = 5,
+    mode: str = "walkforward",
+    split: str = "test",
+    decider_kind: str = "dummy",
+    symbol: str = "BTCUSDT",
+    interval: str = "15m",
+    source: str = "binance_spot",
+    costs: ExecutionCosts | None = None,
+    workers: int = 1,
+    use_cards: bool = False,
+    input_price_per_1m: float = 0.15,
+    output_price_per_1m: float = 0.60,
+    verbose: bool = False,
+) -> dict[str, Any]:
+    """Run head-to-head strategy-pack ablation on identical paired windows.
+
+    Baseline is ``pack_ids[0]``; each remaining pack is paired via
+    ``paired_comparison_stats`` (multi-seed bootstrap 95% CI, two-sided
+    sign-permutation p-value, same-bar ambiguity). ``episodes_by_pack`` allows
+    injecting precomputed episodes for offline analysis/tests.
+    """
+    ids = _parse_pack_ids(pack_ids)
+    if len(ids) < 2:
+        raise ValueError("compare_packs requires at least two distinct pack ids")
+    run_seeds = list(seeds) if seeds else [int(seed)]
+    injected = episodes_by_pack or {}
+    series_list: list[BenchmarkSeries] = []
+    for pid in ids:
+        if pid in injected:
+            eps = list(injected[pid])
+        else:
+            if base_df is None or high_df is None:
+                raise ValueError(f"missing data frames for pack {pid!r}")
+            eps = []
+            prev_pack = getattr(C, "STRATEGY_PACK", "al-brooks-pa")
+            try:
+                C.STRATEGY_PACK = pid
+                for run_seed in run_seeds:
+                    run = run_batch(
+                        base_df, high_df, symbol=symbol, interval=interval, source=source,
+                        decider_kind=decider_kind, n_episodes=n_episodes, mode=mode,
+                        seed=run_seed, split=split, evolve=False, use_cards=use_cards,
+                        save_output=False, costs=costs, workers=workers, verbose=verbose,
+                    )
+                    for ep in run:
+                        if isinstance(ep, dict):
+                            ep.setdefault("meta", {})
+                            if isinstance(ep["meta"], dict):
+                                ep["meta"]["seed"] = run_seed
+                                ep["meta"]["strategy_pack"] = pid
+                    eps.extend(run)
+            finally:
+                C.STRATEGY_PACK = prev_pack
+        series_list.append(build_series(
+            pid, eps,
+            input_price_per_1m=input_price_per_1m,
+            output_price_per_1m=output_price_per_1m,
+        ))
+    base = series_list[0]
+    comparisons: list[dict[str, Any]] = []
+    for cand in series_list[1:]:
+        stats = paired_comparison_stats(
+            base.episodes, cand.episodes,
+            base_label=base.label, candidate_label=cand.label,
+        )
+        stats["baseline_pack"] = base.label
+        stats["candidate_pack"] = cand.label
+        stats["baseline_ambiguous_bar_count"] = int(base.summary.get("ambiguous_bar_count", 0) or 0)
+        stats["candidate_ambiguous_bar_count"] = int(cand.summary.get("ambiguous_bar_count", 0) or 0)
+        stats["baseline_ambiguous_bar_rate"] = float(base.summary.get("ambiguous_bar_rate", 0.0) or 0.0)
+        stats["candidate_ambiguous_bar_rate"] = float(cand.summary.get("ambiguous_bar_rate", 0.0) or 0.0)
+        comparisons.append(stats)
+    return {
+        "baseline_pack": base.label,
+        "packs": ids,
+        "series": series_list,
+        "comparisons": comparisons,
+    }
+
+
+def format_compare_packs_markdown(
+    series_list: list[BenchmarkSeries],
+    comparisons: list[dict[str, Any]],
+    *,
+    title: str = "Strategy Pack Head-to-Head Ablation",
+    subtitle: str = "",
+) -> str:
+    lines = [format_markdown_table(series_list, title=title, subtitle=subtitle).rstrip(), ""]
+    lines.extend([
+        "### Head-to-Head Pack Comparison vs. Baseline",
+        "",
+        "| Candidate Pack | Paired Windows | Δ Mean R | 95% CI Low (`ci95_low`) | 95% CI High (`ci95_high`) | p-value (`p_value`) | Significant 95% | Ambiguous SL-first Bars |",
+        "|---|---:|---:|---:|---:|---:|:---:|---:|",
+    ])
+    by_label = {s.label: s for s in series_list}
+    for c in comparisons:
+        cand = by_label.get(c["candidate"])
+        amb_count = int(cand.summary.get("ambiguous_bar_count", 0) or 0) if cand else 0
+        amb_rate = float(cand.summary.get("ambiguous_bar_rate", 0.0) or 0.0) if cand else 0.0
+        ci_lo = "—" if c["ci95_low"] is None else f"{c['ci95_low']:+.4f}R"
+        ci_hi = "—" if c["ci95_high"] is None else f"{c['ci95_high']:+.4f}R"
+        pval = "—" if c["p_value"] is None else f"{c['p_value']:.4f}"
+        lines.append(
+            f"| **{c['candidate']}** | {c['n_pairs']} | {c['delta_mean_R']:+.4f}R "
+            f"| {ci_lo} | {ci_hi} | {pval} | {str(bool(c['significant_95'])).lower()} "
+            f"| {amb_count} ({amb_rate * 100:.1f}%) |"
+        )
+    lines.extend(["", (
+        f"- Baseline pack: **{series_list[0].label}**. All deltas are candidate − baseline on "
+        "identical paired windows via `paired_comparison_stats` (two-sided paired sign-permutation; "
+        "bootstrap percentile 95% CI)."
+    )])
+    if any(c.get("insufficient_samples") for c in comparisons):
+        lines.append("- `insufficient_samples`: true for at least one candidate (n < 5) — treat as exploratory.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_compare_packs_artifacts(
+    series_list: list[BenchmarkSeries],
+    comparisons: list[dict[str, Any]],
+    out_dir: Path,
+    *,
+    title: str = "Strategy Pack Head-to-Head Ablation",
+    subtitle: str = "",
+) -> dict[str, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    md_path = out_dir / "benchmark_report.md"
+    svg_path = out_dir / "benchmark_equity.svg"
+    json_path = out_dir / "benchmark_summary.json"
+    md_text = format_compare_packs_markdown(series_list, comparisons, title=title, subtitle=subtitle)
+    md_text += f"\n![Equity Curve]({svg_path.name})\n"
+    md_path.write_text(md_text, encoding="utf-8")
+    svg_path.write_text(render_equity_svg(series_list, title=title), encoding="utf-8")
+    payload: dict[str, Any] = {
+        "title": title,
+        "subtitle": subtitle,
+        "mode": "compare_packs",
+        "baseline_pack": series_list[0].label if series_list else None,
+        "packs": [s.label for s in series_list],
+        "series": [
+            {
+                "pack_id": s.label,
+                "label": s.label,
+                "est_cost_usd": s.est_cost_usd,
+                "equity_curve": s.equity_curve,
+                "ambiguous_bar_count": int(s.summary.get("ambiguous_bar_count", 0) or 0),
+                "ambiguous_bar_rate": float(s.summary.get("ambiguous_bar_rate", 0.0) or 0.0),
+                "summary": s.summary,
+            }
+            for s in series_list
+        ],
+        "comparisons": comparisons,
+        "statistics": {"baseline": series_list[0].label if series_list else None,
+                       "comparisons": comparisons},
+    }
+    if comparisons:
+        first = comparisons[0]
+        for key in ("delta_mean_R", "ci95_low", "ci95_high", "p_value",
+                    "significant_95", "insufficient_samples", "n_pairs"):
+            payload[key] = first[key]
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"markdown": md_path, "svg": svg_path, "json": json_path}
+
+
 def _resolve_cli_seeds(seeds_arg: str | None, base_seed: int, repeats: int = 1) -> list[int]:
     if seeds_arg is not None and str(seeds_arg).strip():
         vals: list[int] = []
@@ -555,6 +738,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Out-of-Sample Ablation & Multi-Model Benchmark Runner")
     parser.add_argument("--compare", nargs="+", default=None,
                         help="Compare saved episode folders as 'Label=path' pairs (skips running new backtests)")
+    parser.add_argument("--compare-packs", default=None,
+                        help="Head-to-head strategy pack ablation on identical paired windows, "
+                             "e.g. --compare-packs al-brooks-pa,ict-smc,wyckoff,chanlun")
     parser.add_argument("--symbol", default="BTCUSDT")
     parser.add_argument("--interval", default="15m", choices=list(C.TF_PAIR.keys()))
     parser.add_argument("--source", default="binance_spot", choices=["binance_spot", "binance"])
@@ -579,6 +765,51 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-price", type=float, default=0.60, help="Output token price ($/1M)")
     parser.add_argument("--out-dir", type=Path, default=Path("benchmark_out"))
     args = parser.parse_args(argv)
+
+    if args.compare_packs:
+        pack_ids = _parse_pack_ids(args.compare_packs)
+        if len(pack_ids) < 2:
+            raise SystemExit("--compare-packs requires at least two distinct pack IDs")
+        high_iv = C.TF_PAIR[args.interval]
+        base_path = args.base_path or data_file_path(args.symbol, args.interval, args.source)
+        high_path = args.high_path or data_file_path(args.symbol, high_iv, args.source)
+        if not base_path.exists() or not high_path.exists():
+            if args.auto_fetch:
+                base_path, high_path = fetch_pair(
+                    args.symbol, args.interval, days=args.days, source=args.source, show_progress=True,
+                )
+            else:
+                raise SystemExit(f"Missing historical data files: {base_path} / {high_path}. Pass --auto-fetch.")
+        base_df = load_bars_with_indicators(base_path, args.interval)
+        high_df = load_bars_with_indicators(high_path, high_iv)
+        costs = ExecutionCosts(spread=args.spread_bps, slippage=args.slippage_bps, commission=args.commission_bps)
+        workers = args.workers if args.workers is not None else (4 if args.decider == "ai" else 1)
+        try:
+            seeds = _resolve_cli_seeds(args.seeds, args.seed, args.repeats)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
+        print(f"[Pack Ablation] Comparing packs {', '.join(pack_ids)} on {args.symbol} {args.interval} ({args.split})...")
+        result = compare_packs(
+            pack_ids, base_df, high_df, seeds=seeds, n_episodes=args.episodes,
+            mode=args.mode, split=args.split, decider_kind=args.decider,
+            symbol=args.symbol, interval=args.interval, source=args.source,
+            costs=costs, workers=workers,
+            input_price_per_1m=args.input_price, output_price_per_1m=args.output_price,
+            verbose=True,
+        )
+        title = f"{args.symbol.upper()} {args.interval} Strategy Pack Head-to-Head ({args.split})"
+        seed_txt = f"seeds={','.join(str(s) for s in seeds)}" if len(seeds) > 1 else f"seed={seeds[0]}"
+        subtitle = (
+            f"baseline={pack_ids[0]} · split={args.split} · mode={args.mode} · {seed_txt} · "
+            f"friction={args.spread_bps}/{args.slippage_bps}/{args.commission_bps} bps (spread/slip/fee)"
+        )
+        files = write_compare_packs_artifacts(
+            result["series"], result["comparisons"], args.out_dir, title=title, subtitle=subtitle,
+        )
+        print()
+        print(files["markdown"].read_text(encoding="utf-8"))
+        print(f"Saved artifacts:\n  Markdown : {files['markdown']}\n  SVG Chart: {files['svg']}\n  JSON     : {files['json']}")
+        return 0
 
     if args.compare:
         specs = _parse_compare_specs(args.compare)

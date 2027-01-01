@@ -53,6 +53,9 @@
   },
   "rule_hints": {
     "preferred_rr": 1.5,
+    "min_rr": 1.5,
+    "min_tp1_atr": 2.0,
+    "max_stop_atr": 2.5,
     "style_notes_en": "Let liquidity be swept first, then trade the displacement/MSS with a structural stop; never fade mid-range chop.",
     "style_notes_zh": "先等流动性被扫，再顺着位移/MSS 做结构单；不在区间中部无扫损粘连处逆势接单。"
   }

@@ -9,7 +9,8 @@ Community / extended packs live under `knowledge/packs/<pack_id>/`:
                      #   system_role:     {"en": "...", "zh": "..."}
                      #   regime_labels:   {"en": {...}, "zh": {...}}
                      #   entry_checklist: {"en": [...], "zh": [...]}
-                     #   rule_hints:      {"preferred_rr": 1.5, "style_notes_en": "...", ...}
+                     #   rule_hints:      {"preferred_rr": 1.5, "min_rr": 1.5,
+                     #                     "min_tp1_atr": 2.0, "max_stop_atr": 2.5, ...}
   en/                # English seed guides (*.txt / *.md, loaded in sorted order)
   zh/                # Chinese seed guides (*.txt / *.md, loaded in sorted order)
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import functools
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +161,28 @@ def _norm_checklist(raw: Any) -> dict[str, list[str]]:
     return out
 
 
+# Optional numeric runtime rule overrides: (min_bound, max_bound). Values outside
+# these safety bounds (or non-finite / wrong type) are dropped to None (fallback).
+RULE_HINT_BOUNDS: dict[str, tuple[float, float]] = {
+    "preferred_rr": (0.1, 10.0),
+    "min_rr": (0.5, 3.0),
+    "min_tp1_atr": (0.25, 10.0),
+    "max_stop_atr": (0.25, 10.0),
+}
+
+
+def _bounded_number(val: Any, lo: float, hi: float) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < lo or num > hi:
+        return None
+    return num
+
+
 def _norm_rule_hints(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raw = {}
@@ -172,7 +196,8 @@ def _norm_rule_hints(raw: Any) -> dict[str, Any]:
             out[str(key)] = val
         elif isinstance(val, list):
             out[str(key)] = [x for x in val if isinstance(x, (str, int, float, bool))]
-    out.setdefault("preferred_rr", None)
+    for key, (lo, hi) in RULE_HINT_BOUNDS.items():
+        out[key] = _bounded_number(raw.get(key), lo, hi)
     out.setdefault("style_notes_en", "")
     out.setdefault("style_notes_zh", "")
     return out
@@ -270,6 +295,16 @@ class StrategyPack:
             return float(val) if val is not None else None
         except (TypeError, ValueError):
             return None
+
+    def rule_hint(self, key: str, default: Any = None) -> Any:
+        """Return a validated numeric rule override (or default when omitted/invalid)."""
+        bounds = RULE_HINT_BOUNDS.get(key)
+        raw = self.rule_hints.get(key)
+        if bounds is not None:
+            val = _bounded_number(raw, *bounds)
+            if val is not None:
+                return val
+        return default if raw is None else raw
 
     def to_dict(self) -> dict[str, Any]:
         out = {

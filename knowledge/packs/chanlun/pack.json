@@ -53,6 +53,9 @@
   },
   "rule_hints": {
     "preferred_rr": 1.5,
+    "min_rr": 1.5,
+    "min_tp1_atr": 2.0,
+    "max_stop_atr": 2.0,
     "style_notes_en": "Trade multi-timeframe structure: 3rd buy/sell continuation first, 2nd buy/sell pullbacks second, 1st buy/sell only with clear Beichi and a structural stop.",
     "style_notes_zh": "多级别联立执行：优先三类买卖点顺势离开段，其次二类买卖点回踩，一类买卖点必须有明确背驰与结构止损。"
   }
