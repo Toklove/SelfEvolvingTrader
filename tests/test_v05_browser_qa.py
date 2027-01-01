@@ -131,6 +131,15 @@ def test_browser_qa_regression_card_headers_and_progress_wrap_cleanly():
         rule = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
         assert rule, f"{selector} rule missing"
         assert "flex-wrap: wrap" in rule.group(1), f"{selector} must wrap on narrow sidebar"
+    # A sole-child .prog-head header (e.g. #trainStatusText) must stay left-aligned;
+    # only pair rows with a trailing metric may push their last child to the right.
+    assert ".prog-head > :last-child:not(:first-child) { flex: 0 0 auto; margin-left: auto; }" in css
+    assert not re.search(r"\.prog-head\s*>\s*:last-child\s*\{[^}]*margin-left:\s*auto", css)
+
+
+def test_browser_qa_regression_zh_pnl_source_label_has_colon():
+    _, zh = _i18n_maps()
+    assert zh["ex_pnl_source"] == '"盈亏来源:"'
 
 
 def test_browser_qa_regression_custom_select_exposes_full_title_and_token_placeholder_fits():

@@ -577,7 +577,7 @@ details.blk pre { margin: 0; padding: 10px; max-height: 420px; overflow: auto; w
 
 /* 经验卡进度条、一键训练面板与卡库管理 */
 .prog-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; gap: 4px 8px; }
-.prog-head > :last-child { flex: 0 0 auto; margin-left: auto; }
+.prog-head > :last-child:not(:first-child) { flex: 0 0 auto; margin-left: auto; }
 .prog-head b { color: var(--text); font-family: var(--mono); }
 .prog-track { width: 100%; height: 7px; border-radius: 999px; background: rgba(255,255,255,.07); overflow: hidden; }
 .prog-track.sm { height: 5px; }

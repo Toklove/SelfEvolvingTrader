@@ -976,7 +976,7 @@
       ex_reconcile_halted: "对账锁定",
       ex_safety_halted: "安全锁定",
       ex_breaker_force_closed: "熔断强平已触发",
-      ex_pnl_source: "盈亏来源",
+      ex_pnl_source: "盈亏来源:",
       ex_pnl_exchange: "交易所",
       ex_pnl_engine_fallback: "引擎回退",
       ex_pnl_engine: "引擎（模拟）",
