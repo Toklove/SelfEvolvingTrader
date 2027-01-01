@@ -208,13 +208,15 @@ def test_web_ui_demo_end_to_end_http_and_api_token_auth(monkeypatch):
         assert status_data["config"]["mode"] == "paper"
         assert "live_confirm_phrase" not in status.text
 
-        # Multi-exchange honesty: Binance wired, others adapter-only.
+        # Multi-exchange honesty: Binance/OKX/Bybit wired, Hyperliquid adapter-only.
         exchanges = client.get("/api/exec/exchanges")
         assert exchanges.status_code == 200
         by_id = {x["id"]: x for x in exchanges.json()["exchanges"]}
-        assert by_id["binance"]["execution_wired"] is True
-        for adapter_id in ("okx", "bybit", "hyperliquid"):
-            assert by_id[adapter_id]["execution_wired"] is False
+        for adapter_id in ("binance", "okx", "bybit"):
+            assert by_id[adapter_id]["execution_wired"] is True
+            assert by_id[adapter_id]["status"] == "live_wired"
+        assert by_id["hyperliquid"]["execution_wired"] is False
+        assert by_id["hyperliquid"]["status"] == "adapter_only"
 
         # Reconcile status contract.
         reconcile_status = client.get("/api/exec/reconcile")

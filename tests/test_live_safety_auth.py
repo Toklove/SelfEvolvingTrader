@@ -857,10 +857,11 @@ def test_hyperliquid_order_id_extraction_and_registry_metadata():
     ).order_id == "999"
 
     exchanges = {e["id"]: e for e in list_exchanges()}
-    assert exchanges["binance"]["execution_wired"] is True
-    for ex_id in ("okx", "bybit", "hyperliquid"):
-        assert exchanges[ex_id]["execution_wired"] is False
-        assert exchanges[ex_id]["status"] == "adapter_only"
+    for ex_id in ("binance", "okx", "bybit"):
+        assert exchanges[ex_id]["execution_wired"] is True
+        assert exchanges[ex_id]["status"] == "live_wired"
+    assert exchanges["hyperliquid"]["execution_wired"] is False
+    assert exchanges["hyperliquid"]["status"] == "adapter_only"
     assert exchanges["hyperliquid"]["testnet"] is False
 
 

@@ -132,10 +132,15 @@ def test_okx_bybit_hyperliquid_adapters_with_mock_http():
     def okx_handler(req: httpx.Request) -> httpx.Response:
         assert req.headers.get("x-simulated-trading") == "1"
         assert req.headers.get("OK-ACCESS-SIGN")
+        if "/public/instruments" in str(req.url):
+            return httpx.Response(200, json={"code": "0", "data": [{
+                "instId": "BTC-USDT-SWAP", "ctType": "linear", "settleCcy": "USDT",
+                "ctVal": "0.01", "lotSz": "1", "minSz": "1", "tickSz": "0.1",
+            }]})
         if "/account/balance" in str(req.url):
             return httpx.Response(200, json={"code": "0", "data": [{"details": [{"eq": "1250.5", "availBal": "1100.0", "upl": "12.4"}]}]})
         if "/account/positions" in str(req.url):
-            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "0.05", "avgPx": "95000", "upl": "12.4"}]})
+            return httpx.Response(200, json={"code": "0", "data": [{"instId": "BTC-USDT-SWAP", "pos": "5", "avgPx": "95000", "upl": "12.4"}]})
         if "/trade/order" in str(req.url):
             return httpx.Response(200, json={"code": "0", "data": [{"ordId": "okx_ord_1"}]})
         return httpx.Response(200, json={"code": "0", "data": [{"ok": True}]})

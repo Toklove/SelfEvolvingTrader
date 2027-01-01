@@ -626,7 +626,17 @@ async def api_exec_config(req: Request):
     body = await req.json()
     if not isinstance(body, dict):
         return JSONResponse({"ok": False, "error": "交易执行配置格式错误"}, status_code=400)
-    if str(body.get("mode") or "").strip().lower() == "live":
+    req_mode = str(body.get("mode") or "").strip().lower()
+    req_exchange = str(body.get("exchange") or "").strip().lower()
+    live_transition = req_mode == "live"
+    if not live_transition and req_exchange:
+        try:
+            cur_cfg = EXEC_MOD.EXEC.get_config()
+            live_transition = (cur_cfg.get("mode") == "live"
+                               and req_exchange != str(cur_cfg.get("exchange") or "binance"))
+        except Exception:
+            live_transition = False
+    if live_transition:
         if not _is_loopback_host(_effective_bind_host()):
             if not _api_token() or not _token_valid(req):
                 return JSONResponse(
