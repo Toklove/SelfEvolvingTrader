@@ -1,9 +1,10 @@
 """Compact causal methodology-native structural signal detectors (closed bars only)."""
 from __future__ import annotations
-import numpy as np
-import pandas as pd
+import numpy as np, pandas as pd
 _DIR_ZH = {"bullish": "看涨", "bearish": "看跌", "none": "无", "neutral": "中性"}
-def _cols(df):
+def _cols(df, end_idx=None):
+    if df is not None and end_idx is not None:
+        df = df.iloc[:end_idx + 1]
     if df is None or len(df) == 0:
         return None
     def col(*names):
@@ -21,10 +22,10 @@ def _cols(df):
     v = col("volume", "tick_volume", "quote_volume")
     v = np.zeros_like(c) if v is None else np.where(np.isfinite(v[ok]) & (v[ok] > 0), v[ok], 0.0)
     return o, h, l, c, v
-def detect_ict(df) -> dict:
+def detect_ict(df, end_idx=None) -> dict:
     """3-bar FVG, liquidity sweep (wick + close back inside), BOS direction."""
     out = {"fvg": "none", "fvg_level": None, "sweep": "none", "sweep_level": None, "bos": "neutral"}
-    if (cols := _cols(df)) is None:
+    if (cols := _cols(df, end_idx)) is None:
         return out
     _, h, l, c, _ = cols; n = len(c)
     if n < 3:
@@ -48,10 +49,10 @@ def detect_ict(df) -> dict:
         ph, pl = float(h[n - 1 - look:n - 1].max()), float(l[n - 1 - look:n - 1].min())
         out["bos"] = "bullish" if c[-1] > ph else "bearish" if c[-1] < pl else "neutral"
     return out
-def detect_wyckoff(df) -> dict:
+def detect_wyckoff(df, end_idx=None) -> dict:
     """VSA volume climax, Spring (support sweep + strong close back), Upthrust (UTAD)."""
     out = {"climax": "none", "spring": "none", "upthrust": "none", "vol_ratio": 0.0, "bias": "neutral"}
-    if (cols := _cols(df)) is None:
+    if (cols := _cols(df, end_idx)) is None:
         return out
     _, h, l, c, v = cols; n = len(c)
     if n < 6:
@@ -79,7 +80,9 @@ def detect_wyckoff(df) -> dict:
     out["bias"] = ("bullish" if out["spring"] != "none" else "bearish" if out["upthrust"] != "none"
                    else {"selling": "bullish", "buying": "bearish"}.get(out["climax"], "neutral"))
     return out
-def _merge_inclusion(h, l) -> list:
+def _merge_inclusion(h, l, end_idx=None) -> list:
+    if end_idx is not None:
+        h, l = h[:end_idx + 1], l[:end_idx + 1]
     bars, direction = [], 1
     for i in range(len(h)):
         hi, lo = float(h[i]), float(l[i])
@@ -100,10 +103,10 @@ def _fractals(bars) -> list:
         elif lo < pl and lo < nl and hi < ph and hi < nh:
             out.append({"kind": "bottom", "high": hi, "low": lo})
     return out
-def detect_chanlun(df) -> dict:
+def detect_chanlun(df, end_idx=None) -> dict:
     """Top/bottom fractals after inclusion normalization, stroke bias, Zhongshu [zg, zd]."""
     out = {"fractal": "none", "bias": "neutral", "zhongshu": None, "merged_bars": 0}
-    if (cols := _cols(df)) is None:
+    if (cols := _cols(df, end_idx)) is None:
         return out
     _, h, l, _, _ = cols
     bars = _merge_inclusion(h, l); out["merged_bars"] = len(bars)
@@ -120,8 +123,7 @@ def detect_chanlun(df) -> dict:
         out["fractal"] = alt[-1]["kind"]
     if len(alt) >= 2:
         out["bias"] = "up" if alt[-1]["kind"] == "top" else "down"
-    strokes = [(min(a["low"], b["low"]), max(a["high"], b["high"])) for a, b in zip(alt, alt[1:])]
-    zs = None
+    strokes = [(min(a["low"], b["low"]), max(a["high"], b["high"])) for a, b in zip(alt, alt[1:])]; zs = None
     if len(strokes) >= 3:
         zg, zd = min(x[1] for x in strokes[-3:]), max(x[0] for x in strokes[-3:])
         if zg > zd:
@@ -132,8 +134,7 @@ def detect_chanlun(df) -> dict:
             zs = [round(zg, 2), round(zd, 2)]
     out["zhongshu"] = zs
     return out
-def _lvl(v) -> str:
-    return "—" if v is None else f"{float(v):.2f}"
+def _lvl(v) -> str: return "—" if v is None else f"{float(v):.2f}"
 def _fmt(pack: str, s: dict, lang: str) -> str:
     zh = lang == "zh"
     if pack == "ict-smc":
@@ -167,14 +168,13 @@ def _fmt(pack: str, s: dict, lang: str) -> str:
                       f"- Fractal: {f_txt} | Stroke bias: {b_txt}",
                       f"- Recent Zhongshu (中枢): {z_txt}"])
 DETECTORS = {"ict-smc": detect_ict, "wyckoff": detect_wyckoff, "chanlun": detect_chanlun}
-def format_pack_signals(pack_id: str, df, lang: str = "en") -> str:
+def format_pack_signals(pack_id: str, df, lang: str = "en", end_idx: int | None = None) -> str:
     """Render 2-4 line bilingual structural signal block; '' for default/unknown packs."""
-    pid = (pack_id or "").strip().lower()
-    det = DETECTORS.get(pid)
+    pid = (pack_id or "").strip().lower(); det = DETECTORS.get(pid)
     if det is None or df is None or len(df) == 0:
         return ""
     try:
-        sig = det(df)
+        sig = det(df, end_idx)
     except Exception:
         return ""
     return _fmt(pid, sig, "zh" if str(lang or "en").lower().startswith("zh") else "en")

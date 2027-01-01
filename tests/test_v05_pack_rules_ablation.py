@@ -35,19 +35,43 @@ def _flat(n: int = 30, px: float = 100.0, vol: float = 100.0) -> list[tuple]:
     return [(px, px + 1, px - 1, px, vol) for _ in range(n)]
 
 
-def _assert_causal(fn, df: pd.DataFrame, future: list[tuple]):
-    """Truncating at t, appending future bars, or mutating bars after t cannot alter bar-t signals."""
-    cols = [df.columns.get_loc(c) for c in ("open", "high", "low", "close")]
+def _mutated_future(df: pd.DataFrame, t: int) -> pd.DataFrame:
+    """Return a full-frame copy whose bars after t carry wild price spikes."""
+    out = df.copy()
+    cols = [out.columns.get_loc(c) for c in ("open", "high", "low", "close")]
+    for i in range(t + 1, len(out)):
+        out.iloc[i, cols] = [1e9, 1e9 + 50, 1e9 - 50, 1e9]
+    return out
+
+
+def _assert_causal(fn, df: pd.DataFrame, future: list[tuple], *, pack_id: str | None = None):
+    """Bar-t signal on the prefix must equal fn(full_frame_with_future, end_idx=t).
+
+    The detector receives the whole future-bearing frame and must ignore every bar
+    after t; prefix-slicing before the call would be a vacuous f(x)==f(x) check.
+    """
     future_df = _bars(future)
     for t in range(12, len(df)):
         prefix = df.iloc[:t + 1].reset_index(drop=True)
         expected = fn(prefix)
-        assert fn(df.iloc[:t + 1]) == expected
-        assert fn(pd.concat([prefix, future_df], ignore_index=True).iloc[:t + 1]) == expected
-        mutated = df.copy()
-        for i in range(t + 1, len(mutated)):
-            mutated.iloc[i, cols] = [1e9, 1e9 + 50, 1e9 - 50, 1e9]
-        assert fn(mutated.iloc[:t + 1].reset_index(drop=True)) == expected
+        full = pd.concat([df, future_df], ignore_index=True)
+        assert fn(full, end_idx=t) == expected
+        mutated = _mutated_future(full, t)
+        assert fn(mutated, end_idx=t) == expected
+        if pack_id is not None:
+            assert PS.format_pack_signals(pack_id, mutated, "en", end_idx=t) == \
+                PS.format_pack_signals(pack_id, prefix, "en")
+            h0, l0 = full["high"].to_numpy(float), full["low"].to_numpy(float)
+            hm, lm = mutated["high"].to_numpy(float), mutated["low"].to_numpy(float)
+            assert PS._merge_inclusion(h0, l0, end_idx=t) == PS._merge_inclusion(hm, lm, end_idx=t)
+            assert PS._merge_inclusion(hm, lm, end_idx=t) == PS._merge_inclusion(
+                prefix["high"].to_numpy(float), prefix["low"].to_numpy(float)
+            )
+
+
+def _lookahead_detector(df, end_idx=None):
+    """Deliberately non-causal detector ignoring end_idx; _assert_causal must catch it."""
+    return {"last_close": float(df["close"].iloc[-1])}
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +158,7 @@ def test_chanlun_fractals_strokes_zhongshu_and_zero_lookahead():
     assert sig["merged_bars"] == len(rows)
     zh_top = PS.format_pack_signals("chanlun", df, "zh")
     assert "顶分型" in zh_top and "笔" in zh_top and "中枢" in zh_top
-    _assert_causal(PS.detect_chanlun, df, [(9, 12, 8, 10), (7, 10, 6, 8), (9, 12, 8, 10)] * 4)
+    _assert_causal(PS.detect_chanlun, df, [(9, 12, 8, 10), (7, 10, 6, 8), (9, 12, 8, 10)] * 4, pack_id="chanlun")
 
     # Extend with one more leg down then bounce -> bottom fractal and down stroke bias
     down_leg = [(l, h, l, (h + l) / 2) for (h, l) in [(12, 8), (10, 6), (8, 4), (10, 8)]]
@@ -148,6 +172,26 @@ def test_chanlun_fractals_strokes_zhongshu_and_zero_lookahead():
     rows_inc = rows + [(10, 13, 9, 11), (10.5, 12, 10, 11)]  # second bar contained inside first
     sig_inc = PS.detect_chanlun(_bars(rows_inc))
     assert sig_inc["merged_bars"] <= len(rows_inc) - 1
+
+
+def test_causality_helper_catches_lookahead_detector():
+    rows = _flat(30) + [(101, 102, 100, 101), (104, 110, 103, 108), (108, 116, 105, 115)]
+    df = _bars(rows)
+    future = [(120, 121, 119, 120), (90, 91, 89, 90)] * 3
+    with pytest.raises(AssertionError):
+        _assert_causal(_lookahead_detector, df, future)
+    # Every real detector passes the same non-vacuous helper (full frame + end_idx)
+    for fn, pid in ((PS.detect_ict, "ict-smc"), (PS.detect_wyckoff, "wyckoff"),
+                    (PS.detect_chanlun, "chanlun")):
+        if pid == "chanlun":
+            _assert_causal(fn, df, future, pack_id=pid)
+        else:
+            _assert_causal(fn, df, future)
+    # Explicit as-of bound also keeps format_pack_signals render byte-stable
+    mutated = _mutated_future(pd.concat([df, _bars(future)], ignore_index=True), 20)
+    prefix = df.iloc[:21].reset_index(drop=True)
+    assert PS.format_pack_signals("ict-smc", mutated, "en", end_idx=20) == \
+        PS.format_pack_signals("ict-smc", prefix, "en")
 
 
 def test_pack_signals_nan_ohlc_returns_neutral_no_fabricated_signals():
