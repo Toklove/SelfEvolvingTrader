@@ -137,9 +137,13 @@ def test_browser_qa_regression_card_headers_and_progress_wrap_cleanly():
     assert not re.search(r"\.prog-head\s*>\s*:last-child\s*\{[^}]*margin-left:\s*auto", css)
 
 
-def test_browser_qa_regression_zh_pnl_source_label_has_colon():
-    _, zh = _i18n_maps()
-    assert zh["ex_pnl_source"] == '"盈亏来源:"'
+def test_browser_qa_regression_pnl_source_single_colon_no_duplication():
+    en, zh = _i18n_maps()
+    app_src = _read("app.js")
+    assert en["ex_pnl_source"] == '"PnL Source"'
+    assert zh["ex_pnl_source"] == '"盈亏来源"'
+    assert not zh["ex_pnl_source"].rstrip('"').endswith((":", "："))
+    assert '<span>${T("ex_pnl_source")}: <b>' in app_src
 
 
 def test_browser_qa_regression_custom_select_exposes_full_title_and_token_placeholder_fits():
