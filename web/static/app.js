@@ -1802,6 +1802,12 @@
 
       <div class="card"><div class="card-h"><span class="card-t">${T("card_exec")}</span>
         <span class="exec-badge ${esc((CFG.exec && CFG.exec.mode) || "paper")}" id="execModeBadge">${((CFG.exec && CFG.exec.mode) || "paper").toUpperCase()}</span></div>
+        <div class="set-row"><label for="exVenue">${T("lbl_exec_venue")}</label>
+          <select class="sel w" id="exVenue">
+            <option value="binance">Binance USDT-M Futures</option>
+            <option value="okx">OKX V5 Perpetual Swap</option>
+            <option value="bybit">Bybit V5 Linear Perpetual</option>
+          </select></div>
         <div class="set-row"><label>${T("lbl_exec_mode")}</label>
           <select class="sel w" id="exMode">
             <option value="paper">${T("opt_ex_paper")}</option>
@@ -1832,10 +1838,14 @@
               <input class="txt w" id="exTestKey" type="password" autocomplete="off" placeholder="${CFG.exec && CFG.exec.testnet_configured ? esc(T("ph_keep_key", { mask: CFG.exec.testnet_key_mask })) : esc(T("ph_test_key"))}"></div>
             <div class="set-row"><label>Testnet Secret</label>
               <input class="txt w" id="exTestSec" type="password" autocomplete="off" placeholder="${CFG.exec && CFG.exec.testnet_configured ? esc(T("ph_configured_keep")) : esc(T("ph_test_sec"))}"></div>
+            <div class="set-row" id="exTestPassWrap" hidden><label>Testnet Passphrase</label>
+              <input class="txt w" id="exTestPass" type="password" autocomplete="off" placeholder="${esc(T("ph_test_pass"))}"></div>
             <div class="set-row"><label>Live Key</label>
               <input class="txt w" id="exLiveKey" type="password" autocomplete="off" placeholder="${CFG.exec && CFG.exec.live_configured ? esc(T("ph_keep_key", { mask: CFG.exec.live_key_mask })) : esc(T("ph_live_key"))}"></div>
             <div class="set-row"><label>Live Secret</label>
               <input class="txt w" id="exLiveSec" type="password" autocomplete="off" placeholder="${CFG.exec && CFG.exec.live_configured ? esc(T("ph_configured_keep")) : esc(T("ph_live_sec"))}"></div>
+            <div class="set-row" id="exLivePassWrap" hidden><label>Live Passphrase</label>
+              <input class="txt w" id="exLivePass" type="password" autocomplete="off" placeholder="${esc(T("ph_live_pass"))}"></div>
           </div>
         </details>
         <div class="set-row settings-actions exec-actions">
@@ -2001,6 +2011,7 @@
     if ($("setRrPolicy")) $("setRrPolicy").value = CFG.rr_policy || "preserve_sl";
     if ($("nLevel")) $("nLevel").value = (CFG.notify && CFG.notify.level) || "all";
     if ($("exMode") && CFG.exec) {
+      if ($("exVenue")) $("exVenue").value = CFG.exec.exchange || "binance";
       $("exMode").value = CFG.exec.mode || "paper";
       $("exMargin").value = CFG.exec.margin_type || "ISOLATED";
       $("exWorkType").value = CFG.exec.working_type || "CONTRACT_PRICE";
@@ -2018,11 +2029,34 @@
       };
     }
     const liveConfirmRequired = () => !(CFG.exec && CFG.exec.live_confirm_required === false);
-    const updateLiveConfirmVis = () => {
-      const need = $("exMode").value === "live" && (!CFG.exec || CFG.exec.mode !== "live") && liveConfirmRequired();
-      $("exLiveConfirmWrap").hidden = !need;
+    const updateVenueFields = () => {
+      const venue = ($("exVenue") && $("exVenue").value) || "binance";
+      const isOkx = venue === "okx";
+      if ($("exTestPassWrap")) $("exTestPassWrap").hidden = !isOkx;
+      if ($("exLivePassWrap")) $("exLivePassWrap").hidden = !isOkx;
+      const c = CFG.exec || {};
+      const tnReady = Boolean(c[`${venue}_testnet_configured`] ?? (venue === (c.exchange || "binance") && c.testnet_configured));
+      const lvReady = Boolean(c[`${venue}_live_configured`] ?? (venue === (c.exchange || "binance") && c.live_configured));
+      const tnMask = c[`${venue}_testnet_key_mask`] || c.testnet_key_mask || "";
+      const lvMask = c[`${venue}_live_key_mask`] || c.live_key_mask || "";
+      if ($("exTestKey")) $("exTestKey").placeholder = tnReady ? T("ph_keep_key", { mask: tnMask }) : T("ph_test_key");
+      if ($("exTestSec")) $("exTestSec").placeholder = tnReady ? T("ph_configured_keep") : T("ph_test_sec");
+      if ($("exLiveKey")) $("exLiveKey").placeholder = lvReady ? T("ph_keep_key", { mask: lvMask }) : T("ph_live_key");
+      if ($("exLiveSec")) $("exLiveSec").placeholder = lvReady ? T("ph_configured_keep") : T("ph_live_sec");
+      if (isOkx) {
+        if ($("exTestPass")) $("exTestPass").placeholder = c.okx_testnet_passphrase_configured ? T("ph_configured_keep") : T("ph_test_pass");
+        if ($("exLivePass")) $("exLivePass").placeholder = c.okx_live_passphrase_configured ? T("ph_configured_keep") : T("ph_live_pass");
+      }
     };
+    const updateLiveConfirmVis = () => {
+      const venue = ($("exVenue") && $("exVenue").value) || "binance";
+      const prevVenue = (CFG.exec && CFG.exec.exchange) || "binance";
+      const switchingLive = $("exMode").value === "live" && (!CFG.exec || CFG.exec.mode !== "live" || venue !== prevVenue);
+      $("exLiveConfirmWrap").hidden = !(switchingLive && liveConfirmRequired());
+    };
+    if ($("exVenue")) $("exVenue").onchange = () => { updateVenueFields(); updateLiveConfirmVis(); };
     $("exMode").onchange = updateLiveConfirmVis;
+    updateVenueFields();
     updateLiveConfirmVis();
 
     const loadExecStatus = async () => {
@@ -2147,7 +2181,10 @@
     loadExchanges();
     $("exSaveBtn").onclick = async () => {
       const msg = $("exMsg"); msg.hidden = false; msg.textContent = T("msg_saving");
+      const venue = ($("exVenue") && $("exVenue").value) || "binance";
+      const prefix = venue === "binance" ? "" : `${venue}_`;
       const payload = {
+        exchange: venue,
         mode: $("exMode").value,
         confirm_live: ($("exConfirmLive").value || "").trim(),
         risk_usdt: parseFloat($("exRisk").value || "10"),
@@ -2156,25 +2193,36 @@
         max_daily_loss_usdt: parseFloat($("exMaxLoss").value || "30"),
         margin_type: $("exMargin").value,
         working_type: $("exWorkType").value,
-        testnet_api_key: $("exTestKey").value.trim(),
-        testnet_api_secret: $("exTestSec").value.trim(),
-        live_api_key: $("exLiveKey").value.trim(),
-        live_api_secret: $("exLiveSec").value.trim(),
+        [`${prefix}testnet_api_key`]: $("exTestKey").value.trim(),
+        [`${prefix}testnet_api_secret`]: $("exTestSec").value.trim(),
+        [`${prefix}live_api_key`]: $("exLiveKey").value.trim(),
+        [`${prefix}live_api_secret`]: $("exLiveSec").value.trim(),
       };
+      if (venue === "okx") {
+        payload.okx_testnet_passphrase = ($("exTestPass") && $("exTestPass").value.trim()) || "";
+        payload.okx_live_passphrase = ($("exLivePass") && $("exLivePass").value.trim()) || "";
+      }
       const res = await apiFetch("/api/exec/config", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       const d = await res.json();
       if (!d.ok) {
         msg.textContent = d.error || T("ex_save_fail");
-        if (CFG.exec) { $("exMode").value = CFG.exec.mode; syncSelect($("exMode")); }
+        if (CFG.exec) {
+          if ($("exVenue")) { $("exVenue").value = CFG.exec.exchange || "binance"; syncSelect($("exVenue")); }
+          $("exMode").value = CFG.exec.mode; syncSelect($("exMode"));
+        }
+        updateVenueFields();
         updateLiveConfirmVis();
         return;
       }
       CFG.exec = d.config;
       $("exTestKey").value = $("exTestSec").value = $("exLiveKey").value = $("exLiveSec").value = $("exConfirmLive").value = "";
+      if ($("exTestPass")) $("exTestPass").value = "";
+      if ($("exLivePass")) $("exLivePass").value = "";
+      updateVenueFields();
       updateLiveConfirmVis();
-      msg.textContent = T("ex_saved_mode", { mode: d.config.mode.toUpperCase() });
+      msg.textContent = T("ex_saved_mode", { mode: `${(d.config.exchange || venue).toUpperCase()} / ${d.config.mode.toUpperCase()}` });
       loadExecStatus();
     };
     $("exTestBtn").onclick = async () => {

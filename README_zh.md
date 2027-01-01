@@ -13,7 +13,7 @@
 [![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI%20Compatible-10A37F?logo=openai&logoColor=white)](#2-配置-openai-兼容模型接口)
 [![Binance Futures](https://img.shields.io/badge/Binance-Spot%20%2F%20Testnet%20%2F%20Futures-F0B90B?logo=binance&logoColor=black)](#币安合约测试网与实盘执行)
 [![CI](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml/badge.svg)](https://github.com/Toklove/SelfEvolvingTrader/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-273%20Passed-2ee6b6)](#运行测试)
+[![Tests](https://img.shields.io/badge/Tests-346%20Passed-2ee6b6)](#运行测试)
 [![MCP Server](https://img.shields.io/badge/MCP-Stdio%20Server-818cf8)](#流派知识包mcp-server-与多交易所适配)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 
@@ -271,9 +271,9 @@ trader-report --live
 
 ### 3. 多交易所执行适配器（`web/exchanges/`）
 `web/exchanges/` 提供统一的 `ExchangeAdapter` 接口、固定风险算仓与合约符号自动归一化（`BTCUSDT` → `BTC-USDT-SWAP` / `BTC`）。`GET /api/exec/exchanges` 明确如实标注每个交易所的接入状态：
-- **Binance USDT-M Futures**（`BinanceAdapter`，`execution_wired: true`）— 支持 Testnet 与 Live；条件单走合约 Algo Order API，全撤同时清理普通单与条件单；当前唯一接入实盘引擎与 Web UI 下单路由的交易所。
-- **OKX V5 永续**（`OKXPerpAdapter`，`execution_wired: false`，`status: adapter_only`）— 可编程适配器（支持模拟盘/实盘），尚未接入实盘执行。
-- **Bybit V5 线性永续**（`BybitLinearAdapter`，`execution_wired: false`，`status: adapter_only`）— 可编程测试网/实盘适配器，尚未接入实盘执行。
+- **Binance USDT-M Futures**（`BinanceAdapter`，`execution_wired: true`，`status: live_wired`）— 支持 Testnet 与 Live；条件单走合约 Algo Order API，全撤同时清理普通单与条件单。
+- **OKX V5 永续**（`OKXPerpAdapter`，`execution_wired: true`，`status: live_wired`）— 已接入统一 `ExecutionBridge` 实盘安全流水线（`Decimal` 精确 `ctVal` 张数换算、反向合约 fail-closed 拦截、条件/OCO 止损止盈、分页账单日亏熔断与 Web UI 交易所切换/Passphrase 配置）。
+- **Bybit V5 线性永续**（`BybitLinearAdapter`，`execution_wired: true`，`status: live_wired`）— 已接入统一 `ExecutionBridge` 实盘安全流水线（`StopOrder` 条件止损止盈、分页已平仓盈亏熔断、杠杆 fail-closed 校验与 Web UI 切换）。
 - **Hyperliquid 永续 DEX**（`HyperliquidAdapter`，`execution_wired: false`，`status: adapter_only`）— 可编程主网 `/info` + 可插拔 EIP-712 签名适配器（拒绝测试网模式），尚未接入实盘执行。
 
 ---
@@ -324,7 +324,7 @@ docker compose up -d --build
 │   ├── seed/                # 中文版 Al Brooks 价格行为与五大市场周期核心参考资料（8 份）
 │   ├── packs/               # 可插拔流派知识包（ict-smc / wyckoff / chanlun + 贡献指南）
 │   └── cards/               # 运行与训练积累的经验卡库（按周期分 jsonl，中英互通，默认 gitignore）
-├── tests/                   # 单元测试套件（273 tests）
+├── tests/                   # 单元测试套件（346 tests）
 ├── Dockerfile               # 容器构建文件
 └── docker-compose.yml       # Docker Compose 一键编排
 ```
