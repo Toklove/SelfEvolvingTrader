@@ -66,6 +66,8 @@ SEED_EN_DIR = ROOT / "knowledge" / "seed_en"
 CARDS_DIR = ROOT / "knowledge" / "cards"
 EPISODES_DIR = ROOT / "episodes"
 EPISODES_CSV = ROOT / "episodes.csv"
+# 局存储后端："sqlite"（默认，JSON/CSV + WAL SQLite 双写）或 "files"（仅 JSON/CSV）
+EPISODE_STORAGE = (os.getenv("EPISODE_STORAGE", "sqlite").strip().lower() or "sqlite")
 
 # 提示词与种子知识库语言："zh"（中文，兼容默认）或 "en"（英文 Al Brooks 种子库）
 def _norm_lang(val: str | None, default: str = "zh") -> str:

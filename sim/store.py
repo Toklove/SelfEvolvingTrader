@@ -11,12 +11,35 @@ import datetime as dt
 import io
 import json
 import os
+import sqlite3
 import threading
 from pathlib import Path
 from . import config as C
+from . import sqlite_store as SQ
 from .engine import Episode
 
 _csv_lock = threading.Lock()
+
+
+def _sqlite_enabled() -> bool:
+    return getattr(C, "EPISODE_STORAGE", "sqlite").strip().lower() == "sqlite"
+
+
+def _db_path(episodes_dir: Path | None = None) -> Path:
+    return (episodes_dir or C.EPISODES_DIR) / "episodes.db"
+
+
+def _sync_sqlite_json(episode_id: str) -> None:
+    """Best-effort sync of an already-written episode JSON into SQLite."""
+    if not _sqlite_enabled():
+        return
+    path = C.EPISODES_DIR / f"{episode_id}.json"
+    if not path.is_file():
+        return
+    try:
+        SQ.upsert_episode(_db_path(), json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, sqlite3.Error):
+        pass
 
 
 def _atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8") -> None:
@@ -83,6 +106,11 @@ def save_episode(ep: Episode, extra_meta: dict | None = None) -> Path:
         d["meta"] = extra_meta
     path = C.EPISODES_DIR / f"{ep.episode_id}.json"
     _atomic_write_text(path, json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    if _sqlite_enabled():
+        try:
+            SQ.upsert_episode(_db_path(), d)
+        except (OSError, sqlite3.Error):
+            pass
     append_csv(ep, extra_meta)
     return path
 
@@ -126,11 +154,55 @@ def append_csv(ep: Episode, extra_meta: dict | None = None):
             existing += "\n"
         w.writerow(row)
         _atomic_write_text(C.EPISODES_CSV, existing + buf.getvalue(), encoding="utf-8-sig")
+    _sync_sqlite_json(ep.episode_id)
 
 
 def load_episode(episode_id: str) -> dict:
     path = C.EPISODES_DIR / f"{episode_id}.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    if path.is_file():
+        return json.loads(path.read_text(encoding="utf-8"))
+    if _sqlite_enabled():
+        ep = SQ.get_episode(_db_path(), episode_id)
+        if ep is not None:
+            return ep
+    raise FileNotFoundError(path)
+
+
+def load_episodes_index(
+    episodes_dir: Path | None = None,
+    *,
+    symbol: str | None = None,
+    regime: str | None = None,
+    strategy_pack: str | None = None,
+    is_train: bool | None = None,
+    limit: int | None = None,
+) -> list[dict]:
+    """Filtered episode load: SQLite index when enabled, JSON files as fallback."""
+    folder = Path(episodes_dir or C.EPISODES_DIR)
+    if _sqlite_enabled():
+        db_path = _db_path(folder)
+        try:
+            SQ.migrate_json_dir(db_path, folder)
+            return SQ.list_episodes(
+                db_path, symbol=symbol, regime=regime, strategy_pack=strategy_pack,
+                is_train=is_train, limit=limit,
+            )
+        except (OSError, sqlite3.Error):
+            pass
+    out = []
+    for path in sorted(folder.glob("ep_*.json")) if folder.is_dir() else []:
+        try:
+            ep = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        row = SQ._extract_row(ep)
+        if symbol is not None and row["symbol"] != str(symbol): continue
+        if regime is not None and row["regime"] != str(regime): continue
+        if strategy_pack is not None and row["strategy_pack"] != str(strategy_pack): continue
+        if is_train is not None and row["is_train"] != (1 if is_train else 0): continue
+        out.append(ep)
+        if limit is not None and len(out) >= limit: break
+    return out
 
 
 def next_episode_id() -> str:
@@ -142,5 +214,14 @@ def next_episode_id() -> str:
             nums.append(int(p.stem.split("_")[1]))
         except (IndexError, ValueError):
             pass
+    db_path = _db_path()
+    if _sqlite_enabled() and db_path.is_file():
+        for ep in SQ.list_episodes(db_path):
+            eid = str(ep.get("episode_id", ""))
+            if eid.startswith("ep_"):
+                try:
+                    nums.append(int(eid.split("_")[1]))
+                except (IndexError, ValueError):
+                    pass
     nxt = (max(nums) + 1) if nums else 1
     return f"ep_{nxt:04d}"
