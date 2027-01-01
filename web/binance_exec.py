@@ -631,8 +631,9 @@ class ExecutionBridge:
             if exchange == "okx":
                 from web.exchanges.adapters import OKXPerpAdapter
                 base = self._cfg.get(f"okx_{mode}_base") or None
+                mgn = "cross" if str(self._cfg.get("margin_type") or "ISOLATED").upper() != "ISOLATED" else "isolated"
                 cli = OKXPerpAdapter(mode=mode, api_key=key, api_secret=sec,
-                                     passphrase=pp, base_url=base)
+                                     passphrase=pp, base_url=base, margin_mode=mgn)
                 self._clients[mode] = cli
                 return cli
             if exchange == "bybit":
@@ -734,9 +735,11 @@ class ExecutionBridge:
                     keys_changed = True
             if body.get("clear_testnet_keys") or body.get("clear_binance_testnet_keys"):
                 c["testnet_api_key"] = c["testnet_api_secret"] = ""
+                c["binance_testnet_api_key"] = c["binance_testnet_api_secret"] = ""
                 keys_changed = True
             if body.get("clear_live_keys") or body.get("clear_binance_live_keys"):
                 c["live_api_key"] = c["live_api_secret"] = ""
+                c["binance_live_api_key"] = c["binance_live_api_secret"] = ""
                 keys_changed = True
             for venue in ("okx", "bybit"):
                 for phase in ("testnet", "live"):
@@ -794,7 +797,9 @@ class ExecutionBridge:
                 mt = str(body["margin_type"]).strip().upper()
                 if mt not in ("ISOLATED", "CROSSED"):
                     return {"ok": False, "error": "保证金模式仅支持 ISOLATED（逐仓）或 CROSSED（全仓）"}
-                c["margin_type"] = mt
+                if mt != c.get("margin_type"):
+                    c["margin_type"] = mt
+                    keys_changed = True
             if "working_type" in body:
                 wt = str(body["working_type"]).strip().upper()
                 if wt not in ("CONTRACT_PRICE", "MARK_PRICE"):
@@ -1209,20 +1214,34 @@ class ExecutionBridge:
             "attempts": attempts, "error": str(last_exc),
         }
 
+    @staticmethod
+    def _cancel_all_checked(cli, sym: str) -> tuple[bool, str]:
+        try:
+            res = cli.cancel_all(sym)
+        except Exception as exc:
+            return False, str(exc)
+        if isinstance(res, dict) and res.get("errors"):
+            errs = res.get("errors")
+            err_msg = "; ".join(str(e) for e in errs) if isinstance(errs, list) else str(errs)
+            return False, err_msg
+        return True, ""
+
     def _emergency_close_position(self, cli, symbol: str, *,
                                   reason: str = "", tag: str = "EMG") -> dict:
-        """reduce-only 市价紧急平仓，带重试并在响应丢失时按 clientOrderId 反查。"""
+        """reduce-only 市价紧急平仓，带重试、响应丢失反查及平仓后空仓复核。"""
         cli = self._as_venue(cli)
         sym = symbol.upper()
         attempts, delay = self._retry_cfg("close_retry_attempts", "close_retry_delay_sec")
         cid = self._tag(tag)
         last_exc: Exception | None = None
+        last_res: Any = None
+        closed_qty = 0.0
         for attempt in range(1, attempts + 1):
             try:
                 ex_pos = cli.get_position(sym)
                 qty = self._pos_abs_qty(ex_pos)
                 if qty <= 0:
-                    return {"ok": True, "closed_qty": 0.0, "detail": "already_flat",
+                    return {"ok": True, "closed_qty": closed_qty, "detail": "already_flat",
                             "attempts": attempt, "client_order_id": cid}
                 signed = self._pos_signed_qty(ex_pos)
                 ex_side = self._pos_side(ex_pos)
@@ -1231,18 +1250,36 @@ class ExecutionBridge:
                 else:
                     close_side = "sell" if ex_side == "buy" else "buy"
                 _, q_str = cli.quantize_qty(sym, qty)
-                res = cli.place_order(
+                last_res = cli.place_order(
                     symbol=sym, side=close_side, order_type="MARKET",
                     qty=float(q_str), reduce_only=True, client_order_id=cid,
                 )
-                return {"ok": True, "closed_qty": qty, "result": res,
-                        "attempts": attempt, "client_order_id": cid}
+                closed_qty = qty
+                # 复核交易所仓位确实归零（避免部分成交或拒单被误判为平仓成功）
+                verify_pos = cli.get_position(sym)
+                rem_qty = self._pos_abs_qty(verify_pos)
+                if rem_qty <= 1e-12:
+                    return {"ok": True, "closed_qty": closed_qty, "result": last_res,
+                            "attempts": attempt, "client_order_id": cid}
+                last_exc = ExecutionError(f"平仓后仍有残余持仓 {rem_qty}")
+                self._audit("emergency_close_retry", sym, ok=False,
+                            detail=f"reason={reason} attempt {attempt}/{attempts} residual_qty={rem_qty}")
+                cid = self._tag(tag)
+                if attempt < attempts:
+                    self._sleep_backoff(attempt, delay)
             except Exception as exc:
                 last_exc = exc
                 found = self._query_order_by_cid(cli, sym, cid, is_algo=False)
                 if found:
-                    return {"ok": True, "closed_qty": 0.0, "detail": "recovered_by_query",
-                            "result": found, "attempts": attempt, "client_order_id": cid}
+                    try:
+                        rem_qty = self._pos_abs_qty(cli.get_position(sym))
+                        if rem_qty <= 1e-12:
+                            return {"ok": True, "closed_qty": closed_qty, "detail": "recovered_by_query",
+                                    "result": found, "attempts": attempt, "client_order_id": cid}
+                        last_exc = ExecutionError(f"反查平仓后仍有残余持仓 {rem_qty}")
+                    except Exception:
+                        return {"ok": True, "closed_qty": closed_qty, "detail": "recovered_by_query",
+                                "result": found, "attempts": attempt, "client_order_id": cid}
                 _LOG.error("紧急平仓失败 (%s reason=%s 第 %d/%d 次, cid=%s): %s",
                            sym, reason, attempt, attempts, cid, exc)
                 self._audit("emergency_close_retry", sym, ok=False,
@@ -1256,30 +1293,37 @@ class ExecutionBridge:
         """保护性止损最终失败：先全撤普通/条件挂单，再紧急平仓并锁定安全熔断。"""
         cli = self._as_venue(cli)
         sym = symbol.upper()
-        for phase in ("before_close", "after_close"):
-            try:
-                cli.cancel_all(sym)
-            except Exception as exc:
-                _LOG.warning("保护性止损失败回滚撤单异常 (%s %s): %s", sym, phase, exc)
-                self._audit("sl_rollback_cancel_failed", sym, ok=False,
-                            detail=f"{phase}: {exc}")
+        cancel_errors: list[str] = []
+        ok_b, err_b = self._cancel_all_checked(cli, sym)
+        if not ok_b:
+            cancel_errors.append(f"before_close: {err_b}")
+            _LOG.warning("保护性止损失败回滚撤单异常 (%s before_close): %s", sym, err_b)
+            self._audit("sl_rollback_cancel_failed", sym, ok=False, detail=f"before_close: {err_b}")
         close_res = self._emergency_close_position(cli, sym, reason="sl_placement_failed", tag="EMG")
-        if close_res.get("ok"):
+        ok_a, err_a = self._cancel_all_checked(cli, sym)
+        if not ok_a:
+            cancel_errors.append(f"after_close: {err_a}")
+            _LOG.warning("保护性止损失败回滚撤单异常 (%s after_close): %s", sym, err_a)
+            self._audit("sl_rollback_cancel_failed", sym, ok=False, detail=f"after_close: {err_a}")
+        if close_res.get("ok") and not cancel_errors:
             reason = "sl_placement_failed_emergency_closed"
+        elif close_res.get("ok"):
+            reason = "sl_placement_failed_cancel_failed"
         else:
             reason = "sl_placement_failed_close_failed"
         with self._lock:
             self._cfg["safety_halted"] = True
             self._cfg["safety_halt_reason"] = reason
             self._save_cfg()
-        self._audit("safety_halt", sym, ok=bool(close_res.get("ok")),
-                    detail=f"{reason} sl_error={error} close={close_res}")
+        self._audit("safety_halt", sym, ok=bool(close_res.get("ok") and not cancel_errors),
+                    detail=f"{reason} sl_error={error} close={close_res} cancel_errors={cancel_errors}")
         self._notify_safety(
             "safety_halt",
             f"【安全熔断】{sym} 保护性止损挂单失败（{error}），已全撤挂单并触发紧急平仓："
             f"{reason}；所有新开仓已锁定，需人工确认后解除。",
         )
-        return {"ok": False, "safety_halt_reason": reason, "emergency_close": close_res}
+        return {"ok": False, "safety_halt_reason": reason,
+                "emergency_close": close_res, "cancel_errors": cancel_errors}
 
     @staticmethod
     def _field(obj, name: str, default=None):
@@ -1381,8 +1425,6 @@ class ExecutionBridge:
         net_R: float | None = None,
     ) -> None:
         """响应 LiveEngine 单步状态变迁，串行化同步到配置的交易所。"""
-        if not str(source or "").lower().startswith(self._exchange()):
-            return
         with self._exec_lock:
             self._sync_transition_locked(
                 source=source, symbol=symbol,
@@ -1408,18 +1450,40 @@ class ExecutionBridge:
     ) -> None:
         with self._lock:
             mode = self._cfg.get("mode", "paper")
+            exchange = str(self._cfg.get("exchange") or "binance").strip().lower()
         if mode == "paper":
+            return
+        src_l = str(source or "").strip().lower()
+        # 允许 LiveEngine 标准行情源（binance/binance_spot）驱动 OKX/Bybit 实盘执行，
+        # 仅过滤非永续/演示等无关源（如 demo/mt5/tradingview）
+        allowed_prefixes = ("binance", "okx", "bybit", exchange)
+        if not src_l or not any(src_l.startswith(p) for p in allowed_prefixes if p):
             return
         sym = symbol.upper()
         try:
             cli = self._client_for(mode)
 
-            # 1) 局结束：清理残留挂单；若是超时平仓则市价平掉交易所剩余持仓
+            # 1) 局结束：若是超时/数据结束平仓，保留止损先平仓校验归零，失败则锁定安全熔断且保留状态
             if current_done and not previous_done:
+                if outcome in ("超时平仓", "数据结束平仓"):
+                    close_res = self._emergency_close_position(cli, sym, reason=outcome, tag="CLOSE")
+                    if not close_res.get("ok"):
+                        with self._lock:
+                            self._cfg["safety_halted"] = True
+                            self._cfg["safety_halt_reason"] = "timeout_close_failed"
+                            self._save_cfg()
+                        self._audit(
+                            "episode_exit", sym, ok=False,
+                            detail=f"outcome={outcome} close_failed={close_res.get('error')} (state retained, safety_halted=True)",
+                        )
+                        self._notify_safety(
+                            "timeout_close_failed",
+                            f"【安全熔断】{sym} {outcome} 平仓失败（{close_res.get('error')}），"
+                            f"已保留持仓追踪并锁定新开仓，请立即核查交易所仓位！",
+                        )
+                        return
                 self._cancel_managed(cli, sym, (_CLIENT_PREFIX,))
                 self._clear_tracked_position(sym)
-                if outcome in ("超时平仓", "数据结束平仓"):
-                    self._emergency_close_position(cli, sym, reason=outcome, tag="CLOSE")
                 if net_R is not None and math.isfinite(float(net_R)):
                     with self._lock:
                         self._reset_day_if_needed()
@@ -1433,9 +1497,14 @@ class ExecutionBridge:
                 self._audit("episode_exit", sym, ok=True, detail=f"outcome={outcome} net_R={net_R}")
                 return
 
-            # 2) 新成交开仓：立即挂保护性止损 + TP1/TP2
+            # 2) 新成交开仓：立即挂保护性止损 + TP1/TP2（任何外层异常均触发回滚强平 + 熔断，绝不留裸仓）
             if previous_position is None and current_position is not None:
-                self._place_brackets(cli, sym, current_position)
+                try:
+                    self._place_brackets(cli, sym, current_position)
+                except Exception as exc:
+                    pos_side = str(self._field(current_position, "side", "") or "").lower()
+                    _LOG.error("成交后挂保护单阶段发生未预期异常 (%s): %s", sym, exc)
+                    self._handle_sl_failure(cli, sym, pos_side, f"brackets_exception:{exc}")
                 return
 
             # 3) 持仓期间修改 TP1/TP2：仅重挂止盈单，不动已锁定的 SL
@@ -1595,7 +1664,11 @@ class ExecutionBridge:
         source = "engine_fallback"
         try:
             realized = float(cli.get_daily_realized_pnl(start_ms))
-            source = "exchange"
+            if getattr(cli, "last_pnl_truncated", False):
+                source = "exchange_truncated"
+                _LOG.warning("交易所当日已实现盈亏分页触顶被截断 (%s)，请核查高频交易明细", symbol or "-")
+            else:
+                source = "exchange"
         except Exception as exc:
             _LOG.warning("获取交易所当日已实现盈亏失败，回退到引擎估算 (%s): %s", symbol or "-", exc)
         unrealized = 0.0
@@ -1642,12 +1715,29 @@ class ExecutionBridge:
         if tripped and force and not already_closed_symbol and sym:
             closed = False
             try:
-                cli.cancel_all(sym)
                 close_res = self._emergency_close_position(cli, sym, reason="daily_loss_breaker", tag="BRK")
                 closed = bool(close_res.get("ok"))
-                self._clear_tracked_position(sym)
+                if closed:
+                    c_ok, c_err = self._cancel_all_checked(cli, sym)
+                    if not c_ok:
+                        _LOG.error("日亏熔断平仓后撤单失败 (%s): %s", sym, c_err)
+                        closed = False
+                        with self._lock:
+                            self._cfg["safety_halted"] = True
+                            self._cfg["safety_halt_reason"] = "breaker_cancel_failed"
+                            self._save_cfg()
+                    self._clear_tracked_position(sym)
+                else:
+                    with self._lock:
+                        self._cfg["safety_halted"] = True
+                        self._cfg["safety_halt_reason"] = "breaker_close_failed"
+                        self._save_cfg()
             except Exception as exc:
                 _LOG.error("日亏熔断强平失败 (%s): %s", sym, exc)
+                with self._lock:
+                    self._cfg["safety_halted"] = True
+                    self._cfg["safety_halt_reason"] = "breaker_close_exception"
+                    self._save_cfg()
                 self._audit("daily_loss_breaker", sym, ok=False, detail=f"force_close_error: {exc}")
             if closed:
                 force_closed = True
@@ -2001,31 +2091,52 @@ class ExecutionBridge:
             return {"ok": True, "mode": "paper", "detail": "已处于模拟模式，无需平仓"}
         try:
             cli = self._client_for(prev_mode)
-            cli.cancel_all(sym)
-            ex_pos = cli.get_position(sym)
-            qty = self._pos_abs_qty(ex_pos)
-            closed_qty = 0.0
-            if qty > 0:
-                signed = self._pos_signed_qty(ex_pos)
-                ex_side = self._pos_side(ex_pos)
-                if signed != 0:
-                    close_side = "sell" if signed > 0 else "buy"
-                else:
-                    close_side = "sell" if ex_side == "buy" else "buy"
-                _, q_str = cli.quantize_qty(sym, qty)
-                cli.place_order(
-                    symbol=sym, side=close_side, order_type="MARKET",
-                    qty=float(q_str), reduce_only=True,
-                    client_order_id=self._tag("KILL"),
-                )
-                closed_qty = qty
-            msg = f"紧急全撤并市价平仓完成（原模式 {prev_mode} → paper，平仓量 {closed_qty}）"
+            # 先保留保护性止损并执行带重试+空仓复核的 reduce-only 市价平仓，确认空仓后再全撤残余挂单
+            close_res = self._emergency_close_position(cli, sym, reason="kill_switch", tag="KILL")
+            if not close_res.get("ok"):
+                with self._lock:
+                    self._cfg["safety_halted"] = True
+                    self._cfg["safety_halt_reason"] = "kill_switch_close_failed"
+                    self._save_cfg()
+                err = str(close_res.get("error") or "平仓未确认归零")
+                self._audit("kill_switch", sym, ok=False, detail=f"close_failed={err} (SL preserved, safety_halted=True)")
+                return {
+                    "ok": False, "mode": "paper", "safety_halted": True,
+                    "safety_halt_reason": "kill_switch_close_failed",
+                    "error": f"已切回模拟模式并锁定安全熔断，但平仓失败（保留止损）：{err}",
+                }
+            closed_qty = float(close_res.get("closed_qty") or 0.0)
+            cancel_ok, cancel_err = self._cancel_all_checked(cli, sym)
+            if not cancel_ok:
+                # 二次尝试撤单
+                cancel_ok, cancel_err = self._cancel_all_checked(cli, sym)
+            if not cancel_ok:
+                self._clear_tracked_position(sym)
+                with self._lock:
+                    self._cfg["safety_halted"] = True
+                    self._cfg["safety_halt_reason"] = "kill_switch_cancel_failed"
+                    self._save_cfg()
+                self._audit("kill_switch", sym, ok=False, detail=f"closed_qty={closed_qty} cancel_failed={cancel_err}")
+                return {
+                    "ok": False, "mode": "paper", "closed_qty": closed_qty,
+                    "safety_halted": True, "safety_halt_reason": "kill_switch_cancel_failed",
+                    "error": f"已平仓（{closed_qty}）并切回模拟模式，但撤单失败已锁定安全熔断：{cancel_err}",
+                }
+            msg = f"紧急平仓并全撤完成（原模式 {prev_mode} → paper，平仓量 {closed_qty}）"
             self._clear_tracked_position(sym)
             self._audit("kill_switch", sym, ok=True, detail=msg)
             return {"ok": True, "mode": "paper", "closed_qty": closed_qty, "detail": msg}
         except Exception as exc:
+            with self._lock:
+                self._cfg["safety_halted"] = True
+                self._cfg["safety_halt_reason"] = "kill_switch_exception"
+                self._save_cfg()
             self._audit("kill_switch", sym, ok=False, detail=str(exc))
-            return {"ok": False, "mode": "paper", "error": f"已切回模拟模式，但平仓/撤单报错：{exc}"}
+            return {
+                "ok": False, "mode": "paper", "safety_halted": True,
+                "safety_halt_reason": "kill_switch_exception",
+                "error": f"已切回模拟模式并锁定安全熔断，但平仓/撤单报错：{exc}",
+            }
 
 
 EXEC = ExecutionBridge()

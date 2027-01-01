@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+from decimal import Decimal
 import hashlib
 import hmac
 import json
@@ -22,6 +23,7 @@ from .base import (
     classify_stop_loss,
     client_id_matches,
     default_symbol_filters,
+    format_decimal,
     normalize_perp_symbol,
     normalize_side,
     okx_client_order_id,
@@ -293,13 +295,17 @@ class OKXPerpAdapter(_PerpAdapterCommon):
     BASE_URL = "https://www.okx.com"
 
     def __init__(self, *, mode: str = "testnet", api_key: str, api_secret: str, passphrase: str,
-                 base_url: str | None = None, client: httpx.Client | None = None):
+                 base_url: str | None = None, client: httpx.Client | None = None,
+                 margin_mode: str = "isolated"):
         self._init_common()
         self.mode = mode
         self.base_url = (base_url or self.BASE_URL).rstrip("/")
         self.api_key = api_key.strip()
         self.api_secret = api_secret.strip()
         self.passphrase = passphrase.strip()
+        self._margin_mode = "cross" if str(margin_mode).strip().lower() in ("cross", "crossed") else "isolated"
+        self._inst_cache: dict[str, dict[str, Any]] = {}
+        self.last_pnl_truncated = False
         self._client = client or httpx.Client(timeout=httpx.Timeout(10, connect=5))
 
     def close(self) -> None:
@@ -365,16 +371,63 @@ class OKXPerpAdapter(_PerpAdapterCommon):
             unrealized_pnl=float(detail.get("upl", 0.0) or 0.0),
         )
 
+    def _instrument_meta(self, inst: str) -> dict[str, Any]:
+        if inst in self._inst_cache:
+            return self._inst_cache[inst]
+        rows = self._request("GET", "/api/v5/public/instruments", {
+            "instType": "SWAP", "instId": inst,
+        })
+        row = rows[0] if rows and isinstance(rows[0], dict) else {}
+        if not row:
+            raise ExchangeError(f"OKX instrument metadata unavailable for {inst}")
+        ct_type = str(row.get("ctType") or "linear").strip().lower()
+        settle = str(row.get("settleCcy") or "").strip().upper()
+        quote = str(row.get("quoteCcy") or "").strip().upper()
+        if ct_type == "inverse" or (settle and settle != "USDT") or (quote and quote != "USDT"):
+            raise ExchangeError(
+                f"OKX unsupported non-USDT/inverse contract {inst} "
+                f"(ctType={ct_type}, settleCcy={settle or '-'})"
+            )
+        ct_val = _num(row.get("ctVal"), 0.0)
+        if ct_val <= 0:
+            raise ExchangeError(f"OKX invalid/missing ctVal for {inst}")
+        lot_sz = str(row.get("lotSz") or "1")
+        min_sz = _num(row.get("minSz"), _num(lot_sz, 1.0))
+        meta = {
+            "instId": inst,
+            "ctVal": ct_val,
+            "ctValCcy": str(row.get("ctValCcy") or "").upper(),
+            "lotSz": lot_sz,
+            "minSz": min_sz,
+            "tickSz": str(row.get("tickSz") or "0.01"),
+        }
+        self._inst_cache[inst] = meta
+        return meta
+
+    def _base_to_contracts(self, inst: str, base_qty: float) -> tuple[Decimal, str, dict[str, Any]]:
+        meta = self._instrument_meta(inst)
+        raw_ct = Decimal(str(base_qty)) / Decimal(str(meta["ctVal"]))
+        ct_dec, ct_str = quantize_qty_tuple(float(raw_ct), meta["lotSz"])
+        if float(ct_dec) < float(meta["minSz"]) or ct_dec <= 0:
+            raise ExchangeError(
+                f"OKX contract size {ct_str} below minSz {meta['minSz']} "
+                f"for {inst} (base_qty={base_qty}, ctVal={meta['ctVal']})"
+            )
+        return ct_dec, ct_str, meta
+
     def get_position(self, symbol: str) -> NormalizedPosition:
         inst = normalize_perp_symbol(symbol, self.exchange_id)
         rows = self._request("GET", "/api/v5/account/positions", {"instId": inst})
         if not rows:
             return NormalizedPosition(self.exchange_id, inst, "flat", 0.0, 0.0, 0.0)
         p = rows[0]
-        raw_qty = float(p.get("pos", 0.0) or 0.0)
-        side = "buy" if raw_qty > 0 else ("sell" if raw_qty < 0 else "flat")
+        raw_ct = float(p.get("pos", 0.0) or 0.0)
+        side = "buy" if raw_ct > 0 else ("sell" if raw_ct < 0 else "flat")
+        ct_val = 1.0
+        if abs(raw_ct) > 0:
+            ct_val = float(self._instrument_meta(inst)["ctVal"])
         return NormalizedPosition(
-            exchange=self.exchange_id, symbol=inst, side=side, qty=abs(raw_qty),
+            exchange=self.exchange_id, symbol=inst, side=side, qty=abs(raw_ct) * ct_val,
             entry_price=float(p.get("avgPx", 0.0) or 0.0),
             unrealized_pnl=float(p.get("upl", 0.0) or 0.0),
         )
@@ -383,21 +436,17 @@ class OKXPerpAdapter(_PerpAdapterCommon):
         inst = normalize_perp_symbol(symbol, self.exchange_id)
         if inst in self._filters_cache:
             return self._filters_cache[inst]
-        overrides: dict[str, Any] = {}
-        try:
-            rows = self._request("GET", "/api/v5/public/instruments", {
-                "instType": "SWAP", "instId": inst,
-            })
-            row = rows[0] if rows and isinstance(rows[0], dict) else {}
-            if row.get("tickSz"):
-                overrides["tickSize"] = str(row["tickSz"])
-            if row.get("lotSz"):
-                overrides["stepSize"] = str(row["lotSz"])
-            if row.get("minSz"):
-                overrides["minQty"] = _num(row["minSz"], 0.001)
-        except Exception:
-            pass
-        flt = default_symbol_filters(inst, **overrides)
+        meta = self._instrument_meta(inst)
+        step_base = (Decimal(str(meta["lotSz"])) * Decimal(str(meta["ctVal"]))).normalize()
+        flt = default_symbol_filters(
+            inst,
+            tickSize=meta["tickSz"],
+            stepSize=format_decimal(step_base),
+            minQty=float(meta["minSz"]) * float(meta["ctVal"]),
+            ctVal=float(meta["ctVal"]),
+            lotSz=meta["lotSz"],
+            minSz=float(meta["minSz"]),
+        )
         self._filters_cache[inst] = flt
         return flt
 
@@ -410,22 +459,27 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                                    margin_type: str = "ISOLATED") -> None:
         inst = normalize_perp_symbol(symbol, self.exchange_id)
         mgn = "isolated" if str(margin_type).upper() == "ISOLATED" else "cross"
-        try:
-            self._request("POST", "/api/v5/account/set-leverage", {
-                "instId": inst, "lever": str(int(leverage)), "mgnMode": mgn,
-            })
-        except ExchangeError as exc:
-            _LOG.warning("OKX set-leverage warning (%s): %s", inst, exc)
+        self._margin_mode = mgn
+        self._request("POST", "/api/v5/account/set-leverage", {
+            "instId": inst, "lever": str(int(leverage)), "mgnMode": mgn,
+        })
 
     def place_order(self, *, symbol: str, side: str, order_type: str, qty: float,
                     price: float | None = None, reduce_only: bool = False,
                     client_order_id: str | None = "", stop_price: float | None = None,
                     close_position: bool = False,
-                    working_type: str | None = None) -> NormalizedOrder:
+                    working_type: str | None = None,
+                    margin_type: str | None = None) -> NormalizedOrder:
         inst = normalize_perp_symbol(symbol, self.exchange_id)
         side_l = normalize_side(side)
         ot = str(order_type or "").upper()
         cid = okx_client_order_id(client_order_id)
+        td_mode = (
+            ("cross" if str(margin_type).strip().lower() == "cross" else "isolated")
+            if margin_type else self._margin_mode
+        )
+        ct_dec, ct_str, meta = self._base_to_contracts(inst, qty)
+        base_qty_eff = float(ct_dec) * float(meta["ctVal"])
         is_cond = ot in ("STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "CONDITIONAL")
         if is_cond:
             trigger = stop_price if stop_price is not None else price
@@ -433,10 +487,10 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                 raise ExchangeError("OKX conditional order requires stop_price/trigger price")
             payload: dict[str, Any] = {
                 "instId": inst,
-                "tdMode": "isolated",
+                "tdMode": td_mode,
                 "side": side_l,
                 "ordType": "conditional",
-                "sz": f"{float(qty):g}",
+                "sz": ct_str,
                 "triggerPx": f"{float(trigger):g}",
                 "orderPx": "-1",
                 "reduceOnly": bool(reduce_only or close_position),
@@ -448,7 +502,7 @@ class OKXPerpAdapter(_PerpAdapterCommon):
             oid = first.get("algoId") or first.get("ordId") or ""
             return NormalizedOrder(
                 exchange=self.exchange_id, symbol=inst, order_id=str(oid or ""),
-                side=side_l, order_type=ot, qty=_num(qty),
+                side=side_l, order_type=ot, qty=base_qty_eff,
                 price=float(trigger), reduce_only=bool(reduce_only or close_position),
                 raw=first, client_order_id=cid,
                 status=str(first.get("state") or first.get("ordStatus") or ""),
@@ -462,10 +516,10 @@ class OKXPerpAdapter(_PerpAdapterCommon):
             )
         payload = {
             "instId": inst,
-            "tdMode": "isolated",
+            "tdMode": td_mode,
             "side": side_l,
             "ordType": "market" if ot == "MARKET" else "limit",
-            "sz": f"{float(qty):g}",
+            "sz": ct_str,
         }
         if payload["ordType"] == "limit":
             if price is None:
@@ -480,7 +534,7 @@ class OKXPerpAdapter(_PerpAdapterCommon):
         return NormalizedOrder(
             exchange=self.exchange_id, symbol=inst,
             order_id=str(first.get("ordId", "") or ""),
-            side=side_l, order_type=ot, qty=_num(qty),
+            side=side_l, order_type=ot, qty=base_qty_eff,
             price=float(price) if price is not None else None,
             reduce_only=reduce_only, raw=first, client_order_id=cid,
             status=str(first.get("state") or first.get("ordStatus") or ""),
@@ -543,17 +597,21 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                 item = self._open_order_dict(row, inst, is_algo=False)
                 if item:
                     out.append(item)
-        try:
-            algos = self._request("GET", "/api/v5/trade/orders-algo-pending", {
-                "instId": inst, "instType": "SWAP", "ordType": "conditional",
-            })
-        except ExchangeError as exc:
-            _LOG.warning("OKX algo pending query failed (%s): %s", inst, exc)
-            algos = []
-        for row in algos or []:
-            if isinstance(row, dict):
+        seen_algos: set[str] = set()
+        for algo_type in ("conditional", "oco"):
+            try:
+                algos = self._request("GET", "/api/v5/trade/orders-algo-pending", {
+                    "instId": inst, "instType": "SWAP", "ordType": algo_type,
+                })
+            except ExchangeError as exc:
+                _LOG.warning("OKX algo pending query failed (%s %s): %s", inst, algo_type, exc)
+                continue
+            for row in algos or []:
+                if not isinstance(row, dict):
+                    continue
                 item = self._open_order_dict(row, inst, is_algo=True)
-                if item:
+                if item and item["orderId"] not in seen_algos:
+                    seen_algos.add(item["orderId"])
                     out.append(item)
         return out
 
@@ -593,7 +651,8 @@ class OKXPerpAdapter(_PerpAdapterCommon):
         seen: set[tuple] = set()
         total = 0.0
         since_ms = int(since_ms)
-        for _ in range(max_pages):
+        self.last_pnl_truncated = False
+        for page_idx in range(max_pages):
             params: dict[str, Any] = {"limit": "100"}
             if cursor:
                 params["after"] = cursor
@@ -630,6 +689,8 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                 break
             if not last_bill_id or last_bill_id == cursor:
                 break
+            if page_idx + 1 >= max_pages and len(rows) >= 100:
+                self.last_pnl_truncated = True
             cursor = last_bill_id
         return total
 
@@ -652,18 +713,22 @@ class OKXPerpAdapter(_PerpAdapterCommon):
                 out["standard"] = len(batch)
             except ExchangeError as exc:
                 out["errors"].append(str(exc))
-        try:
-            algos = self._request("GET", "/api/v5/trade/orders-algo-pending", {
-                "instId": inst, "instType": "SWAP", "ordType": "conditional",
-            })
-        except ExchangeError as exc:
-            algos = []
-            out["errors"].append(str(exc))
-        abatch = [
-            {"instId": inst, "algoId": o["algoId"]}
-            for o in algos or []
-            if isinstance(o, dict) and o.get("algoId")
-        ]
+        abatch: list[dict[str, Any]] = []
+        seen_algos: set[str] = set()
+        for algo_type in ("conditional", "oco"):
+            try:
+                algos = self._request("GET", "/api/v5/trade/orders-algo-pending", {
+                    "instId": inst, "instType": "SWAP", "ordType": algo_type,
+                })
+            except ExchangeError as exc:
+                out["errors"].append(f"{algo_type}: {exc}")
+                continue
+            for o in algos or []:
+                if isinstance(o, dict) and o.get("algoId"):
+                    aid = str(o["algoId"])
+                    if aid not in seen_algos:
+                        seen_algos.add(aid)
+                        abatch.append({"instId": inst, "algoId": aid})
         if abatch:
             try:
                 self._request("POST", "/api/v5/trade/cancel-algos", abatch)
@@ -835,14 +900,16 @@ class BybitLinearAdapter(_PerpAdapterCommon):
                 "buyLeverage": lev, "sellLeverage": lev,
             })
         except ExchangeError as exc:
-            _LOG.warning("Bybit switch-isolated warning (%s): %s", sym, exc)
+            if "110026" not in str(exc) and "not modified" not in str(exc).lower():
+                raise
         try:
             self._request("POST", "/v5/position/set-leverage", {
                 "category": "linear", "symbol": sym,
                 "buyLeverage": lev, "sellLeverage": lev,
             })
         except ExchangeError as exc:
-            _LOG.warning("Bybit set-leverage warning (%s): %s", sym, exc)
+            if "110043" not in str(exc) and "not modified" not in str(exc).lower():
+                raise
 
     @staticmethod
     def _trigger_direction(side: str, order_type: str, closing: bool) -> int:
@@ -950,7 +1017,7 @@ class BybitLinearAdapter(_PerpAdapterCommon):
         sym = normalize_perp_symbol(symbol, self.exchange_id)
         by_id: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
-        for order_filter in ("Order", "StopOrder", "tpslOrder"):
+        for order_filter in ("Order", "StopOrder"):
             try:
                 res = self._request("GET", "/v5/order/realtime", {
                     "category": "linear", "symbol": sym,
@@ -1004,7 +1071,8 @@ class BybitLinearAdapter(_PerpAdapterCommon):
         cursor: str | None = None
         seen: set[tuple] = set()
         total = 0.0
-        for _ in range(max_pages):
+        self.last_pnl_truncated = False
+        for page_idx in range(max_pages):
             params: dict[str, Any] = {
                 "category": "linear", "limit": "100", "startTime": str(int(since_ms)),
             }
@@ -1042,6 +1110,8 @@ class BybitLinearAdapter(_PerpAdapterCommon):
             next_cursor = res.get("nextPageCursor") if isinstance(res, dict) else None
             if not next_cursor or next_cursor == cursor:
                 break
+            if page_idx + 1 >= max_pages:
+                self.last_pnl_truncated = True
             cursor = str(next_cursor)
         return total
 
@@ -1049,7 +1119,7 @@ class BybitLinearAdapter(_PerpAdapterCommon):
         sym = normalize_perp_symbol(symbol, self.exchange_id)
         results: dict[str, Any] = {}
         errors: list[str] = []
-        for order_filter in ("Order", "StopOrder", "tpslOrder"):
+        for order_filter in ("Order", "StopOrder"):
             try:
                 results[order_filter] = self._request("POST", "/v5/order/cancel-all", {
                     "category": "linear", "symbol": sym, "orderFilter": order_filter,

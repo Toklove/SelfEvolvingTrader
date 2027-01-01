@@ -146,7 +146,11 @@ def classify_stop_loss(order: dict[str, Any]) -> bool:
         "SETENT", "SETTP", "SETREV", "SETKILL", "SETCLOSE", "SETEMG", "SETBRK",
     )):
         return False
-    return True
+    reduce_only = str(order.get("reduceOnly") or "").strip().lower() in ("true", "1", "yes")
+    close_pos = str(order.get("closePosition") or "").strip().lower() in ("true", "1", "yes")
+    if otype in ("STOP", "STOP_MARKET") and (reduce_only or close_pos):
+        return True
+    return bool(reduce_only or close_pos) and otype not in ("TAKE_PROFIT", "TAKE_PROFIT_MARKET")
 
 
 def normalize_perp_symbol(symbol: str, exchange: str) -> str:

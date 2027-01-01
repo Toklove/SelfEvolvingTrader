@@ -24,8 +24,15 @@ def _today_ms() -> int:
 class FakeOKX:
     """Stateful offline OKX V5 swap endpoint simulator."""
 
-    def __init__(self, *, last_price: float = 1520.0):
-        self.position_qty = 0.0
+    def __init__(self, *, last_price: float = 1520.0, ct_val: float = 0.01,
+                 ct_type: str = "linear", settle_ccy: str = "USDT",
+                 lot_sz: str = "0.1", min_sz: str = "0.1"):
+        self.position_qty = 0.0  # tracked in base units; converted by ct_val on wire
+        self.ct_val = float(ct_val)
+        self.ct_type = ct_type
+        self.settle_ccy = settle_ccy
+        self.lot_sz = str(lot_sz)
+        self.min_sz = str(min_sz)
         self.last_price = last_price
         self.orders: dict[str, dict] = {}
         self.algos: dict[str, dict] = {}
@@ -33,6 +40,9 @@ class FakeOKX:
         self.order_seq = 1000
         self.algo_seq = 5000
         self.fail_sl = False
+        self.fail_leverage = False
+        self.fail_close = False
+        self.fail_cancel = False
         self.sl_fail_remaining = 0
         self.sl_attempts: list[str] = []
         self.bill_pages: list[list[dict]] = []
@@ -68,26 +78,41 @@ class FakeOKX:
         if path == "/api/v5/account/positions":
             if abs(self.position_qty) <= 1e-12:
                 return ok([])
+            pos_ct = self.position_qty / self.ct_val if self.ct_val else self.position_qty
             return ok([{
                 "instId": params.get("instId", "ETH-USDT-SWAP"),
-                "pos": str(self.position_qty), "avgPx": "1531", "upl": "0",
+                "pos": f"{pos_ct:g}", "avgPx": "1531", "upl": "0",
             }])
         if path == "/api/v5/public/instruments":
-            return ok([{"tickSz": "0.01", "lotSz": "0.001", "minSz": "0.001"}])
+            return ok([{
+                "instId": params.get("instId", "ETH-USDT-SWAP"),
+                "ctType": self.ct_type,
+                "settleCcy": self.settle_ccy,
+                "ctVal": f"{self.ct_val:g}",
+                "ctValCcy": "ETH",
+                "tickSz": "0.01",
+                "lotSz": self.lot_sz,
+                "minSz": self.min_sz,
+            }])
         if path == "/api/v5/market/ticker":
             return ok([{"last": str(self.last_price)}])
         if path == "/api/v5/account/set-leverage":
-            return ok([{"lever": "3"}])
+            if self.fail_leverage:
+                return httpx.Response(200, json={"code": "51000", "msg": "Leverage rejected", "data": []})
+            return ok([{"lever": str((body or {}).get("lever", "3"))}])
         if path == "/api/v5/trade/order":
             if method == "POST":
                 p = body if isinstance(body, dict) else {}
                 cid = self._ref(p.get("clOrdId"))
+                if str(p.get("ordType")).lower() == "market" and p.get("reduceOnly") and self.fail_close:
+                    return ok([{"ordId": "", "clOrdId": cid, "sCode": "51000", "sMsg": "close rejected"}])
                 self.order_seq += 1
                 oid = str(self.order_seq)
                 row = {
                     "ordId": oid, "clOrdId": cid,
                     "side": p.get("side"), "ordType": p.get("ordType"),
                     "px": p.get("px", ""), "sz": p.get("sz", ""),
+                    "tdMode": p.get("tdMode", ""),
                     "state": "live", "reduceOnly": bool(p.get("reduceOnly")),
                     "instId": p.get("instId"),
                 }
@@ -155,6 +180,8 @@ class FakeOKX:
                 self.orders = {k: v for k, v in self.orders.items() if v.get("clOrdId") != cid}
             return ok([{"ordId": p.get("ordId", ""), "sCode": "0"}])
         if path == "/api/v5/trade/cancel-algos":
+            if self.fail_cancel:
+                return httpx.Response(200, json={"code": "51000", "msg": "cancel rejected", "data": []})
             rows = body if isinstance(body, list) else []
             for item in rows:
                 if item.get("algoId"):
@@ -189,6 +216,9 @@ class FakeBybit:
         self.calls: list[tuple[str, str, dict]] = []
         self.order_seq = 1000
         self.fail_sl = False
+        self.fail_leverage = False
+        self.fail_close = False
+        self.fail_cancel = False
         self.sl_fail_remaining = 0
         self.sl_attempts: list[str] = []
         self.closed_pnl_pages: dict[str | None, dict] = {}
@@ -237,12 +267,16 @@ class FakeBybit:
         if path == "/v5/market/tickers":
             return ok({"list": [{"lastPrice": str(self.last_price)}]})
         if path in ("/v5/position/switch-isolated", "/v5/position/set-leverage"):
+            if self.fail_leverage:
+                return httpx.Response(200, json={"retCode": 10001, "retMsg": "leverage rejected", "result": {}})
             return ok({})
         if path == "/v5/order/create":
             p = body if isinstance(body, dict) else {}
             cid = str(p.get("orderLinkId") or "")
             trigger = p.get("triggerPrice")
             is_cond = trigger not in (None, "")
+            if not is_cond and str(p.get("orderType")).lower() == "market" and p.get("reduceOnly") and self.fail_close:
+                return httpx.Response(200, json={"retCode": 10001, "retMsg": "close rejected", "result": {}})
             is_sl = is_cond and cid.upper().startswith("SET_SL_")
             if is_sl:
                 self.sl_attempts.append(cid)
@@ -279,12 +313,12 @@ class FakeBybit:
                 rows = [r for r in self.orders.values() if r.get("orderLinkId") == link]
             else:
                 order_filter = params.get("orderFilter", "Order")
+                if order_filter == "tpslOrder":
+                    return httpx.Response(200, json={"retCode": 10001, "retMsg": "tpslOrder invalid for linear", "result": {}})
                 if order_filter == "Order":
                     rows = [r for r in self.orders.values() if not r.get("triggerPrice")]
                 elif order_filter == "StopOrder":
                     rows = [r for r in self.orders.values() if r.get("triggerPrice")]
-                elif order_filter == "tpslOrder":
-                    rows = [r for r in self.orders.values() if r.get("orderFilter") == "tpslOrder"]
                 else:
                     rows = list(self.orders.values())
             return ok({"list": rows, "nextPageCursor": ""})
@@ -298,16 +332,17 @@ class FakeBybit:
                                if v.get("orderLinkId") != link}
             return ok({"orderId": p.get("orderId", "")})
         if path == "/v5/order/cancel-all":
+            if self.fail_cancel:
+                return httpx.Response(200, json={"retCode": 10001, "retMsg": "cancel-all failed", "result": {}})
             p = body if isinstance(body, dict) else {}
             order_filter = str(p.get("orderFilter") or "Order")
+            if order_filter == "tpslOrder":
+                return httpx.Response(200, json={"retCode": 10001, "retMsg": "tpslOrder invalid for linear", "result": {}})
             self.cancel_filters.append(order_filter)
             if order_filter == "Order":
                 self.orders = {k: v for k, v in self.orders.items() if v.get("triggerPrice")}
             elif order_filter == "StopOrder":
                 self.orders = {k: v for k, v in self.orders.items() if not v.get("triggerPrice")}
-            elif order_filter == "tpslOrder":
-                self.orders = {k: v for k, v in self.orders.items()
-                               if v.get("orderFilter") != "tpslOrder"}
             return ok({"list": []})
         if path == "/v5/position/closed-pnl":
             self.closed_pnl_queries.append(dict(params))
@@ -539,7 +574,8 @@ def test_okx_entry_brackets_and_cancel_all(tmp_path):
     entry = entry_algos[0]
     assert entry["algoClOrdId"].isalnum() and len(entry["algoClOrdId"]) <= 32
     assert entry["side"] == "buy" and entry["triggerPx"] == "1531"
-    assert entry["sz"] == "0.195" and entry["reduceOnly"] is False
+    # 0.195 ETH / ctVal 0.01 = 19.5 contracts
+    assert entry["sz"] == "19.5" and entry["reduceOnly"] is False
 
     # Simulate fill -> bracket SL + TP1/TP2.
     fake.algos.clear()
@@ -549,7 +585,7 @@ def test_okx_entry_brackets_and_cancel_all(tmp_path):
     sl = next(a for a in algo_rows if a["algoClOrdId"].startswith("SETSL"))
     tps = [a for a in algo_rows if a["algoClOrdId"].startswith("SETTP")]
     assert sl["side"] == "sell" and sl["triggerPx"] == "1498"
-    assert sl["sz"] == "0.195" and sl["reduceOnly"] is True
+    assert sl["sz"] == "19.5" and sl["reduceOnly"] is True
     assert sl["orderPx"] == "-1"
     assert len(tps) == 2
     assert {t["triggerPx"] for t in tps} == {"1583", "1608"}
@@ -604,9 +640,10 @@ def test_bybit_entry_brackets_and_cancel_all(tmp_path):
         "reduceOnly": False,
     }
     res = adapter.cancel_all("ETHUSDT")
-    assert res["canceled"] >= 3
+    assert res["canceled"] >= 2 and not res["errors"]
     assert fake.orders == {}
-    assert set(fake.cancel_filters) >= {"Order", "StopOrder", "tpslOrder"}
+    assert set(fake.cancel_filters) == {"Order", "StopOrder"}
+    assert "tpslOrder" not in fake.cancel_filters
 
 
 # ---------------------------------------------------------------------------
@@ -871,3 +908,141 @@ def test_sync_transition_holds_mutex_until_completion(tmp_path, venue):
     assert fake.orders == {} or venue == "okx"
     if venue == "bybit":
         assert not any(o["orderLinkId"].startswith("SET_ENT_") for o in fake.orders.values())
+
+
+# ---------------------------------------------------------------------------
+# 7. Codex L3 Review Regression Tests (3 P0 + 5 P1 + P2)
+# ---------------------------------------------------------------------------
+
+def test_okx_ctval_contract_conversion_and_inverse_rejection():
+    from web.exchanges.base import ExchangeError
+
+    # Linear USDT swap with ctVal=0.01, lotSz=1: 0.19 ETH -> 19 contracts
+    fake = FakeOKX(ct_val=0.01, lot_sz="1", min_sz="1")
+    fake.position_qty = 0.19
+    adapter = OKXPerpAdapter(
+        mode="testnet", api_key="k", api_secret="s", passphrase="p",
+        client=fake.client(),
+    )
+    pos = adapter.get_position("ETHUSDT")
+    assert abs(pos.qty - 0.19) < 1e-9
+    order = adapter.place_order(symbol="ETHUSDT", side="buy", order_type="LIMIT", qty=0.19, price=1500.0)
+    assert abs(order.qty - 0.19) < 1e-9
+    placed = next(iter(fake.orders.values()))
+    assert placed["sz"] == "19"
+
+    # Inverse / non-USDT swap must be rejected fail-closed
+    inv_fake = FakeOKX(ct_val=100.0, ct_type="inverse", settle_ccy="BTC", lot_sz="1", min_sz="1")
+    inv_adapter = OKXPerpAdapter(
+        mode="testnet", api_key="k", api_secret="s", passphrase="p",
+        client=inv_fake.client(),
+    )
+    with pytest.raises(ExchangeError, match="inverse|non-USDT"):
+        inv_adapter.place_order(symbol="BTCUSDT", side="buy", order_type="LIMIT", qty=0.1, price=90000.0)
+
+
+@pytest.mark.parametrize("venue", ["okx", "bybit"])
+def test_emergency_close_preserves_sl_on_close_failure_and_halts(tmp_path, venue):
+    fake, bridge, _adapter = _make_venue(tmp_path, venue)
+    fake.position_qty = 0.195
+    bridge.sync_transition(**sync_kwargs(venue, current_position=buy_position()))
+    # Confirm SL is live, then force close failure
+    if venue == "okx":
+        assert any(a["algoClOrdId"].startswith("SETSL") for a in fake.algos.values())
+    else:
+        assert any(o["orderLinkId"].startswith("SET_SL_") for o in fake.orders.values())
+    fake.fail_close = True
+
+    res = bridge.emergency_close("ETHUSDT")
+    assert res["ok"] is False
+    assert res["safety_halted"] is True
+    assert res["safety_halt_reason"] == "kill_switch_close_failed"
+    cfg = bridge.get_config()
+    assert cfg["safety_halted"] is True
+    # Protective SL must NOT have been cancelled when close failed!
+    if venue == "okx":
+        assert any(a["algoClOrdId"].startswith("SETSL") for a in fake.algos.values())
+    else:
+        assert any(o["orderLinkId"].startswith("SET_SL_") for o in fake.orders.values())
+
+
+@pytest.mark.parametrize("venue", ["okx", "bybit"])
+def test_timeout_exit_close_failure_retains_state_and_halts(tmp_path, venue):
+    fake, bridge, _adapter = _make_venue(tmp_path, venue)
+    fake.position_qty = 0.195
+    bridge.sync_transition(**sync_kwargs(venue, current_position=buy_position()))
+    fake.fail_close = True
+
+    bridge.sync_transition(**sync_kwargs(
+        venue,
+        previous_position=buy_position(),
+        current_position=None,
+        previous_done=False,
+        current_done=True,
+        outcome="超时平仓",
+        net_R=-0.5,
+    ))
+    cfg = bridge.get_config()
+    assert cfg["safety_halted"] is True
+    assert cfg["safety_halt_reason"] == "timeout_close_failed"
+    # Tracked local position retained because exchange close failed
+    assert "ETHUSDT" in (bridge._cfg.get("local_positions") or {})
+    logs = bridge.status("ETHUSDT")["logs"]
+    exit_logs = [r for r in logs if r["action"] == "episode_exit"]
+    assert exit_logs and exit_logs[-1]["ok"] is False
+
+
+@pytest.mark.parametrize("venue", ["okx", "bybit"])
+def test_live_engine_binance_feed_executes_on_okx_and_bybit(tmp_path, venue):
+    fake, bridge, _adapter = _make_venue(tmp_path, venue)
+    # Real LiveEngine feeds use source="binance" / "binance_spot" even when trading OKX/Bybit
+    bridge.sync_transition(**sync_kwargs("binance", current_order=entry_order()))
+    assert len(fake.entry_orders) == 1
+
+
+@pytest.mark.parametrize("venue", ["okx", "bybit"])
+def test_okx_and_bybit_set_leverage_fail_closed(tmp_path, venue):
+    fake, bridge, _adapter = _make_venue(tmp_path, venue)
+    fake.fail_leverage = True
+    bridge.sync_transition(**sync_kwargs(venue, current_order=entry_order()))
+    assert len(fake.entry_orders) == 0
+    logs = bridge.status("ETHUSDT")["logs"]
+    assert any(r["action"] == "exec_error" and r["ok"] is False for r in logs)
+
+
+def test_okx_honors_crossed_margin_mode(tmp_path):
+    fake = FakeOKX(last_price=1520.0)
+    bridge, adapter = make_okx_bridge(tmp_path, fake, margin_type="CROSSED")
+    # Re-ensure adapter picks up CROSSED via ensure_margin_and_leverage
+    bridge.sync_transition(**sync_kwargs("okx", current_order=entry_order()))
+    lev_calls = [body for m, path, body in fake.calls if path == "/api/v5/account/set-leverage"]
+    assert lev_calls and lev_calls[-1]["mgnMode"] == "cross"
+    assert fake.entry_orders and fake.entry_orders[-1]["tdMode"] == "cross"
+
+
+@pytest.mark.parametrize("venue", ["okx", "bybit"])
+def test_post_fill_brackets_unexpected_exception_triggers_rollback_and_halt(tmp_path, venue, monkeypatch):
+    fake, bridge, _adapter = _make_venue(tmp_path, venue)
+    fake.position_qty = 0.195
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("unexpected bracket crash")
+
+    monkeypatch.setattr(bridge, "_place_brackets", boom)
+    bridge.sync_transition(**sync_kwargs(venue, current_position=buy_position()))
+    assert fake.position_qty == 0.0
+    assert len(fake.close_orders) == 1
+    cfg = bridge.get_config()
+    assert cfg["safety_halted"] is True
+    assert cfg["safety_halt_reason"] == "sl_placement_failed_emergency_closed"
+
+
+def test_clear_binance_keys_clears_prefixed_aliases(tmp_path):
+    bridge = BX.ExecutionBridge(
+        cfg_path=tmp_path / "bn_alias.json", audit_path=tmp_path / "bn_alias.jsonl",
+    )
+    bridge._cfg["binance_testnet_api_key"] = "legacy_alias_key"
+    bridge._cfg["binance_testnet_api_secret"] = "legacy_alias_secret"
+    bridge.set_config({"clear_testnet_keys": True})
+    assert bridge._creds_for(bridge._cfg, "binance", "testnet") == ("", "", "")
+    assert bridge.get_config()["testnet_configured"] is False
